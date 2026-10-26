@@ -15,7 +15,9 @@
     "local": "本地",
     "online": "在线",
     "reset": "重置",
-    "help": "说明"
+    "help": "说明",
+    "copy": "复制",
+    "copied": "已复制"
   },
   "e": {
     "enabled": "扩展已开启",
@@ -93,7 +95,14 @@
     "preset-panel": "预设面板",
     "policies": {
       "exclude-only": "仅排除网站列表",
-      "inject-only": "仅注入网站列表"
+      "inject-only": "仅注入网站列表",
+      "search": "搜索域名",
+      "add": "添加域名，例如 example.com",
+      "count": "{{count}} 个网站",
+      "clear": "清空列表",
+      "remove": "移除 {{domain}}",
+      "empty-exclude": "未排除任何网站，所有网站都会启用防护",
+      "empty-inject": "未添加网站，防护不会注入任何网站"
     },
     "whitelist": {
       "in": "在白名单中",
@@ -121,7 +130,31 @@
         "languages": "语言",
         "createdAt": "获取时间"
       },
-      "refresh": "重新获取"
+      "refresh": "重新获取",
+      "disabled-tip": "开启 IP 模块后，这里会显示当前出口 IP 信息"
+    },
+    "dns": {
+      "title": "DNS 泄漏检测",
+      "desc": "检测浏览器的 DNS 查询是否绕过了代理或 VPN",
+      "tip": [
+        "向随机子域名发起请求，由 `ip-api.com` 记录是哪台 DNS 服务器解析了它，再与出口 IP 所在国家对比。",
+        "- DNS 服务器与出口 IP 不在同一国家：DNS 查询可能绕过了代理或 VPN",
+        "- 客户端子网（ECS）：DNS 服务器向上游透露的你的网段，与出口 IP 不在同一国家时也视为泄漏",
+        "结果仅供参考：使用 Cloudflare、Google 等公共 DNS 时可能误报。系统层面的泄漏需要在 VPN 客户端或系统设置中修复。"
+      ],
+      "field": {
+        "exit": "出口 IP",
+        "resolver": "DNS 服务器",
+        "ecs": "客户端子网",
+        "createdAt": "检测时间"
+      },
+      "leak": "疑似 DNS 泄漏",
+      "safe": "未发现泄漏",
+      "check": "开始检测",
+      "fail": "检测失败，请检查网络后重试",
+      "recheck": "重新检测",
+      "leak-item": "与出口 IP 不在同一国家，可能泄漏",
+      "leak-hint": "部分 DNS 查询可能没有经过代理。可在 VPN 客户端开启 DNS 泄漏保护，或在代理工具中启用 TUN 模式。"
     },
     "font": {
       "title": "仅允许字体",
@@ -177,6 +210,7 @@
       "domRect": "DOMRect指纹",
       "emoji": "Emoji指纹",
       "serviceWorker": "Service Worker 接口",
+      "dnsPrefetch": "阻止 DNS 预取",
       "e-language": "语言",
       "theme": "主题",
       "log-level": "日志等级",
@@ -228,6 +262,11 @@
         "- Canvas：为 Emoji 的文本测量（`measureText`）结果加入微小噪音，并对绘制位置做亚像素偏移",
         "- DOM：为 Emoji 元素的尺寸（`getBoundingClientRect`、`getClientRects`）加入微小噪音",
         "噪音不影响页面显示，同一文本的结果保持一致"
+      ],
+      "dnsPrefetch": [
+        "浏览器会提前解析页面中链接的域名（DNS 预取）并预先建立连接，即使没有点击，这些 DNS 查询也会发出。",
+        "禁用后关闭浏览器的网络预测（DNS 预取、预连接与页面预加载），减少发出的 DNS 查询。",
+        "***注意：这是浏览器级设置，始终有效，不受白名单或黑名单影响；页面打开速度可能略有下降***"
       ],
       "serviceWorker": [
         "禁用后, 阻止网站注册 Service Worker, 防止网站通过 Service Worker 获取设备信息。",
@@ -398,6 +437,16 @@
     "details": "指纹配置概要",
     "no-custom-presets": "暂无保存的自定义预设，点击下方按钮保存当前配置",
     "manage": "预设管理",
-    "count": "共 {{count}} 个预设"
+    "count": "共 {{count}} 个预设",
+    "hook": {
+      "default": "默认",
+      "value": "自定义",
+      "page": "标签页随机",
+      "browser": "启动随机",
+      "domain": "域名随机",
+      "global": "全局随机",
+      "enabled": "已启用",
+      "disabled": "已禁用"
+    }
   }
 }

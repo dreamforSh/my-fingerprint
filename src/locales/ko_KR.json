@@ -15,7 +15,9 @@
     "local": "로컬",
     "online": "온라인",
     "reset": "초기화",
-    "help": "도움말"
+    "help": "도움말",
+    "copy": "복사",
+    "copied": "복사됨"
   },
   "e": {
     "enabled": "확장 프로그램 활성화됨",
@@ -93,7 +95,14 @@
     "preset-panel": "프리셋 패널",
     "policies": {
       "exclude-only": "목록에 있는 사이트만 제외",
-      "inject-only": "목록에 있는 사이트만 주입"
+      "inject-only": "목록에 있는 사이트만 주입",
+      "search": "도메인 검색",
+      "add": "도메인 추가 (예: example.com)",
+      "count": "{{count}}개 사이트",
+      "clear": "목록 비우기",
+      "remove": "{{domain}} 제거",
+      "empty-exclude": "제외된 사이트가 없습니다. 모든 사이트에서 보호가 활성화됩니다",
+      "empty-inject": "추가된 사이트가 없습니다. 어떤 사이트에도 보호가 주입되지 않습니다"
     },
     "whitelist": {
       "in": "화이트리스트에 있음",
@@ -121,7 +130,31 @@
         "languages": "언어",
         "createdAt": "조회 시간"
       },
-      "refresh": "새로고침"
+      "refresh": "새로고침",
+      "disabled-tip": "IP 모듈을 켜면 현재 출구 IP 정보가 여기에 표시됩니다"
+    },
+    "dns": {
+      "title": "DNS 유출 검사",
+      "desc": "브라우저의 DNS 조회가 프록시나 VPN을 우회하는지 검사합니다",
+      "tip": [
+        "무작위 서브도메인으로 요청을 보내 `ip-api.com`이 어떤 DNS 서버가 이를 해석했는지 기록하게 한 뒤, 출구 IP의 국가와 비교합니다.",
+        "- DNS 서버와 출구 IP의 국가가 다름: DNS 조회가 프록시나 VPN을 우회하고 있을 수 있습니다",
+        "- 클라이언트 서브넷(ECS): DNS 서버가 상위 서버에 전달하는 사용자의 네트워크 대역이며, 출구 IP와 국가가 다르면 유출로 간주합니다",
+        "결과는 참고용입니다. Cloudflare, Google 등 공용 DNS를 사용하면 오탐이 발생할 수 있습니다. 시스템 수준의 유출은 VPN 클라이언트나 시스템 설정에서 해결해야 합니다."
+      ],
+      "field": {
+        "exit": "출구 IP",
+        "resolver": "DNS 서버",
+        "ecs": "클라이언트 서브넷",
+        "createdAt": "검사 시간"
+      },
+      "leak": "DNS 유출 의심",
+      "safe": "유출 없음",
+      "check": "검사 시작",
+      "fail": "검사에 실패했습니다. 네트워크를 확인한 뒤 다시 시도하세요",
+      "recheck": "다시 검사",
+      "leak-item": "출구 IP와 국가가 달라 유출 가능성이 있습니다",
+      "leak-hint": "일부 DNS 조회가 프록시를 거치지 않을 수 있습니다. VPN 클라이언트에서 DNS 유출 방지를 켜거나 프록시 도구에서 TUN 모드를 사용하세요."
     },
     "font": {
       "title": "허용 폰트만",
@@ -177,6 +210,7 @@
       "domRect": "DOMRect 핑거프린트",
       "emoji": "Emoji 핑거프린트",
       "serviceWorker": "Service Worker 인터페이스",
+      "dnsPrefetch": "DNS 프리페치 차단",
       "e-language": "언어",
       "theme": "테마",
       "log-level": "로그 레벨",
@@ -228,6 +262,11 @@
         "- Canvas: 이모지 텍스트 측정(`measureText`) 결과에 미세한 노이즈를 추가하고 그리기 위치를 서브픽셀만큼 이동합니다",
         "- DOM: 이모지 요소의 크기(`getBoundingClientRect`, `getClientRects`)에 미세한 노이즈를 추가합니다",
         "노이즈는 화면에 보이지 않으며 같은 텍스트에 대해 일관되게 유지됩니다"
+      ],
+      "dnsPrefetch": [
+        "브라우저는 페이지에 있는 링크의 도메인을 미리 해석(DNS 프리페치)하고 연결을 미리 열어 두므로, 링크를 클릭하지 않아도 이러한 DNS 조회가 전송됩니다.",
+        "비활성화하면 브라우저의 네트워크 예측(DNS 프리페치, 사전 연결, 페이지 미리 로드)이 꺼져 전송되는 DNS 조회가 줄어듭니다.",
+        "***주의: 브라우저 전체에 적용되는 설정으로 항상 적용되며, 허용/차단 목록 설정으로도 바뀌지 않습니다. 페이지 로딩이 약간 느려질 수 있습니다.***"
       ],
       "serviceWorker": [
         "비활성화하면 웹사이트가 Service Worker를 등록하지 못하도록 막아, Service Worker를 통한 기기 정보 수집을 차단합니다.",
@@ -398,6 +437,16 @@
     "details": "지문 설정 요약",
     "no-custom-presets": "저장된 프리셋이 없습니다. 아래 버튼을 눌러 현재 설정을 저장하세요.",
     "manage": "프리셋 관리",
-    "count": "총 {{count}}개 프리셋"
+    "count": "총 {{count}}개 프리셋",
+    "hook": {
+      "default": "기본값",
+      "value": "사용자 지정",
+      "page": "탭별 무작위",
+      "browser": "실행 시 무작위",
+      "domain": "도메인별 무작위",
+      "global": "전역 시드",
+      "enabled": "사용",
+      "disabled": "사용 안 함"
+    }
   }
 }

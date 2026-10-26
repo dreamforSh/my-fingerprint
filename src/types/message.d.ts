@@ -51,6 +51,10 @@ declare namespace BackgroundMessage {
     type: 'ip.refresh'
     $: LocalStorageConfig['input']['ipInfo']
   } | {
+    /* DNS 泄漏检测，失败时返回 undefined */
+    type: 'dns.check'
+    $?: DnsLeakResult
+  } | {
     /* 当前文档的 CSP 是否限制 Worker（由顶层框架的内容脚本询问） */
     type: 'csp.get'
     $: { known: boolean, restrictive: boolean }

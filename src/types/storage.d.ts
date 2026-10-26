@@ -101,6 +101,7 @@ type HookFingerprint = {
     audio: DefaultHookMode | RandomHookMode
     webgl: DefaultHookMode | RandomHookMode
     webrtc: DefaultHookMode | EnableHookMode | DisableHookMode
+    dnsPrefetch: DefaultHookMode | DisableHookMode  // disabled: 关闭浏览器网络预测，不受黑白名单影响
     font: DefaultHookMode | RandomHookMode
     webgpu: DefaultHookMode | RandomHookMode
     domRect: DefaultHookMode | RandomHookMode

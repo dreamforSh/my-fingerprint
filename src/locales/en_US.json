@@ -15,7 +15,9 @@
     "local": "Local",
     "online": "Online",
     "reset": "Reset",
-    "help": "Help"
+    "help": "Help",
+    "copy": "Copy",
+    "copied": "Copied"
   },
   "e": {
     "enabled": "Extension Enabled",
@@ -93,7 +95,15 @@
     "preset-panel": "Preset Panel",
     "policies": {
       "exclude-only": "Only Exclude Listed Sites",
-      "inject-only": "Only Inject Listed Sites"
+      "inject-only": "Only Inject Listed Sites",
+      "search": "Search domains",
+      "add": "Add a domain, e.g. example.com",
+      "count_one": "{{count}} site",
+      "count_other": "{{count}} sites",
+      "clear": "Clear list",
+      "remove": "Remove {{domain}}",
+      "empty-exclude": "No sites excluded. Protection is active on every site",
+      "empty-inject": "No sites added. Protection is not injected into any site"
     },
     "whitelist": {
       "in": "In Whitelist",
@@ -121,7 +131,31 @@
         "languages": "Languages",
         "createdAt": "Fetched At"
       },
-      "refresh": "Refresh"
+      "refresh": "Refresh",
+      "disabled-tip": "Turn on the IP module to show your current exit IP here"
+    },
+    "dns": {
+      "title": "DNS Leak Test",
+      "desc": "Check whether the browser's DNS queries bypass your proxy or VPN",
+      "tip": [
+        "Sends requests to random subdomains, lets `ip-api.com` record which DNS server resolved them, then compares its country with that of your exit IP.",
+        "- DNS server in a different country from the exit IP: DNS queries may be bypassing your proxy or VPN",
+        "- Client subnet (ECS): the network range the DNS server reveals to upstream servers; also treated as a leak when it is in a different country from the exit IP",
+        "For reference only: public DNS such as Cloudflare or Google may cause false positives. System-level leaks must be fixed in your VPN client or system settings."
+      ],
+      "field": {
+        "exit": "Exit IP",
+        "resolver": "DNS Server",
+        "ecs": "Client Subnet",
+        "createdAt": "Checked At"
+      },
+      "leak": "Possible DNS leak",
+      "safe": "No leak found",
+      "check": "Run Test",
+      "fail": "Test failed, please check your network and try again",
+      "recheck": "Test again",
+      "leak-item": "Not in the same country as the exit IP, possible leak",
+      "leak-hint": "Some DNS queries may be bypassing your proxy. Turn on DNS leak protection in your VPN client, or enable TUN mode in your proxy tool."
     },
     "font": {
       "title": "Allowed Fonts Only",
@@ -177,6 +211,7 @@
       "domRect": "DOMRect Fingerprint",
       "emoji": "Emoji Fingerprint",
       "serviceWorker": "Service Worker Interface",
+      "dnsPrefetch": "Block DNS Prefetch",
       "e-language": "Language",
       "theme": "Theme",
       "log-level": "Log Level",
@@ -228,6 +263,11 @@
         "- Canvas: adds tiny noise to emoji text metrics (`measureText`) and shifts emoji drawing by a sub-pixel offset",
         "- DOM: adds tiny noise to the size of emoji elements (`getBoundingClientRect`, `getClientRects`)",
         "The noise is invisible and stays consistent for the same text"
+      ],
+      "dnsPrefetch": [
+        "The browser resolves the domains of links on a page in advance (DNS prefetch) and opens connections early, so these DNS queries are sent even if you never click the links.",
+        "When disabled, the browser's network prediction (DNS prefetch, preconnect and page preloading) is turned off, reducing outgoing DNS queries.",
+        "***Note: This is a browser-wide setting. It always takes effect and is not changed by your allow or block list settings. Pages may load slightly slower.***"
       ],
       "serviceWorker": [
         "When disabled, websites are prevented from registering Service Workers, blocking them from using Service Workers to collect device information.",
@@ -398,6 +438,16 @@
     "details": "Fingerprint Details",
     "no-custom-presets": "No saved custom presets. Click button below to save current settings.",
     "manage": "Manage Presets",
-    "count": "{{count}} preset(s)"
+    "count": "{{count}} preset(s)",
+    "hook": {
+      "default": "Default",
+      "value": "Custom",
+      "page": "Per tab",
+      "browser": "Per launch",
+      "domain": "Per domain",
+      "global": "Global seed",
+      "enabled": "Enabled",
+      "disabled": "Disabled"
+    }
   }
 }

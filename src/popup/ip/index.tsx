@@ -1,22 +1,154 @@
 import { useShallow } from "zustand/shallow"
 import { useStorageStore } from "../stores/storage"
-import { Button, Spin, Switch } from "antd"
-import { LoadingOutlined } from '@ant-design/icons'
+import { App, Button, Spin, Switch, Tooltip, Typography } from "antd"
+import {
+  CheckCircleOutlined,
+  EnvironmentOutlined,
+  GlobalOutlined,
+  LoadingOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+  WarningFilled,
+  WarningOutlined,
+} from '@ant-design/icons'
 import { ConfigDesc, ConfigItemX } from "../config/item"
 import { useTranslation } from "react-i18next"
 import TipIcon from "@/components/data/tip-icon"
 import { sendToBackground } from "@/utils/message"
 import { useState } from "react"
 import { useAsyncApi } from "@/utils/hooks"
+import { cn } from "@/utils/style"
+import { InfoRow, PanelSection } from "../layout/panel-section"
+import i18n from "@/locales"
+
+const DNS_RESULT_KEY = 'dns-leak'
+
+/**
+ * 上次 DNS 检测结果（仅保存在弹窗本地，关闭弹窗后仍可查看）
+ */
+const loadDnsResult = (): DnsLeakResult | undefined => {
+  try {
+    const v = localStorage.getItem(DNS_RESULT_KEY)
+    return v ? JSON.parse(v) : undefined
+  } catch (_) {
+    return undefined
+  }
+}
+
+const saveDnsResult = (v: DnsLeakResult) => {
+  try {
+    localStorage.setItem(DNS_RESULT_KEY, JSON.stringify(v))
+  } catch (_) { }
+}
+
+/**
+ * 当天只显示时间，否则显示日期与时间
+ */
+const formatTime = (ts: number) => {
+  const d = new Date(ts)
+  const isToday = d.toDateString() === new Date().toDateString()
+  return isToday ?
+    d.toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' }) :
+    d.toLocaleString(i18n.language, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+const CopyableIp = ({ ip }: { ip: string }) => {
+  const [t] = useTranslation()
+  return <Typography.Text
+    className="font-mono text-[13px]"
+    copyable={{ tooltips: [t('g.copy'), t('g.copied')] }}
+  >{ip}</Typography.Text>
+}
+
+/**
+ * IP 与所在地区
+ */
+const Endpoint = ({ ip, geo, leak }: { ip: string, geo?: string, leak?: boolean }) => {
+  const [t] = useTranslation()
+  return <div className={cn(leak && 'text-danger-600')}>
+    <div className="flex items-center justify-end gap-1 font-mono">
+      {leak && <Tooltip title={t('label.dns.leak-item')}>
+        <WarningFilled className="text-[11px]" aria-label={t('label.dns.leak-item')} />
+      </Tooltip>}
+      {ip}
+    </div>
+    <div className={cn('text-[11px] leading-[16px]', leak ? 'text-danger-600' : 'text-[--ant-color-text-tertiary]')}>{geo || '--'}</div>
+  </div>
+}
+
+const DnsLeakSection = () => {
+  const [t] = useTranslation()
+  const { message } = App.useApp()
+  const [result, setResult] = useState<DnsLeakResult | undefined>(loadDnsResult)
+
+  const {
+    api: checkDns,
+    isPending,
+  } = useAsyncApi(async () => {
+    const res = await sendToBackground({
+      type: 'dns.check',
+    })
+    if (res) {
+      setResult(res)
+      saveDnsResult(res)
+    } else {
+      message.error(t('label.dns.fail'))
+    }
+  }, [])
+
+  return <PanelSection
+    icon={<SafetyCertificateOutlined />}
+    title={t('label.dns.title')}
+    help={<TipIcon.Question content={<ConfigDesc desc={t('label.dns.tip', { joinArrays: '\n\n' })} />} />}
+    extra={result && <Tooltip title={t('label.dns.recheck')} placement="topRight">
+      <Button
+        type="text"
+        size="small"
+        icon={<ReloadOutlined spin={isPending} />}
+        disabled={isPending}
+        onClick={checkDns}
+        aria-label={t('label.dns.recheck')}
+      />
+    </Tooltip>}
+  >
+    {result ? <div className={cn('duration-200', isPending && 'opacity-50')}>
+      <div
+        role="status"
+        className={cn(
+          'my-1 px-2 py-1.5 flex items-center gap-2 rounded-md text-[13px] leading-[20px] font-bold',
+          result.leak ? 'bg-danger-50 text-danger-700' : 'bg-success-50 text-success-700',
+        )}
+      >
+        {result.leak ? <WarningOutlined /> : <CheckCircleOutlined />}
+        <span>{result.leak ? t('label.dns.leak') : t('label.dns.safe')}</span>
+        <span className="ml-auto text-[11px] font-normal opacity-80">{formatTime(result.createdAt)}</span>
+      </div>
+      {result.leak && <p className="m-0 mb-1 text-[12px] leading-[18px] text-[--ant-color-text-secondary]">{t('label.dns.leak-hint')}</p>}
+      <InfoRow label={t('label.dns.field.exit')}>
+        <Endpoint ip={result.ip} geo={result.country} />
+      </InfoRow>
+      <InfoRow label={t('label.dns.field.resolver')}>
+        <div className="flex flex-col gap-1">
+          {result.resolvers.map((v) => <Endpoint key={v.ip} ip={v.ip} geo={v.geo} leak={v.leak} />)}
+        </div>
+      </InfoRow>
+      {result.ecs && <InfoRow label={t('label.dns.field.ecs')}>
+        <Endpoint ip={result.ecs.ip} geo={result.ecs.geo} leak={result.ecs.leak} />
+      </InfoRow>}
+    </div> : <div className="py-1 flex flex-col gap-2">
+      <p className="m-0 text-[12px] leading-[18px] text-[--ant-color-text-secondary]">{t('label.dns.desc')}</p>
+      <Button type="primary" block loading={isPending} onClick={checkDns}>{t('label.dns.check')}</Button>
+    </div>}
+  </PanelSection>
+}
 
 export const IpModulePanel = ({ }: {}) => {
   const [t] = useTranslation()
   const [currentInfo, setCurrentInfo] = useState<LocalStorageConfig['input']['ipInfo']>()
 
-  const { config, saveConfig, saveConfigAsync, reloadConfig } = useStorageStore(useShallow((s) => ({
+  const { config, saveConfigAsync, reloadConfig } = useStorageStore(useShallow((s) => ({
     version: s.version,
     config: s.config,
-    saveConfig: s.saveConfig,
     saveConfigAsync: s.saveConfigAsync,
     reloadConfig: s.reloadConfig,
   })))
@@ -43,98 +175,75 @@ export const IpModulePanel = ({ }: {}) => {
     await reIpInfo();
   }
 
-  return config && action ? <div key={String(!!config)}>
-    <div className="p-1 flex items-center justify-between">
-      <div>
-        <span className="font-bold">{t('label.ip.title')}</span>
-        <p className="text-default-500">{t('label.ip.desc')}</p>
-      </div>
-      <Switch
-        className="[&_.ant-switch-inner>span]:font-bold"
+  const changeOption = async (key: 'enableLanguages' | 'enableTimezone', checked: boolean) => {
+    if (!action || action[key] === checked) return;
+    action[key] = checked
+    await saveConfigAsync();
+    await reIpInfo();
+  }
+
+  return config && action ? <div key={String(!!config)} className="h-full overflow-y-auto no-scrollbar flex flex-col gap-3 pb-1">
+
+    <PanelSection
+      icon={<EnvironmentOutlined />}
+      title={t('label.ip.title')}
+      extra={<Switch
+        size="small"
         checked={action.enable}
         onChange={changeEnable}
-      />
-    </div>
+        aria-label={t('label.ip.title')}
+      />}
+    >
+      <p className="m-0 py-1 text-[12px] leading-[18px] text-[--ant-color-text-secondary]">{t('label.ip.desc')}</p>
+      <ConfigItemX
+        label={t('item.title.ip-module.enable-languages')}
+        endContent={<TipIcon.Question content={<ConfigDesc desc={t('item.desc.ip-module.enable-languages')} />} />}
+      >
+        <Switch
+          size="small"
+          disabled={!action.enable}
+          checked={action.enableLanguages}
+          onChange={(checked) => changeOption('enableLanguages', checked)}
+        />
+      </ConfigItemX>
+      <ConfigItemX
+        label={t('item.title.ip-module.enable-timezone')}
+        endContent={<TipIcon.Question content={<ConfigDesc desc={t('item.desc.ip-module.enable-timezone')} />} />}
+      >
+        <Switch
+          size="small"
+          disabled={!action.enable}
+          checked={action.enableTimezone}
+          onChange={(checked) => changeOption('enableTimezone', checked)}
+        />
+      </ConfigItemX>
+    </PanelSection>
 
-    <hr className="my-2 text-default-200" />
+    <PanelSection
+      icon={<GlobalOutlined />}
+      title={t('label.ip.current')}
+      extra={action.enable && <Tooltip title={t('label.ip.refresh')} placement="topRight">
+        <Button
+          type="text"
+          size="small"
+          icon={<ReloadOutlined spin={isPending} />}
+          disabled={isPending}
+          onClick={reIpInfo}
+          aria-label={t('label.ip.refresh')}
+        />
+      </Tooltip>}
+    >
+      {action.enable ? <div className={cn('duration-200', isPending && !input && 'opacity-50')}>
+        <InfoRow label={t('label.ip.field.ip')}>{input?.ip ? <CopyableIp ip={input.ip} /> : '--'}</InfoRow>
+        <InfoRow label={t('label.ip.field.countryCode')}>{input?.countryCode ?? '--'}</InfoRow>
+        <InfoRow label={t('label.ip.field.timezone')}>{input?.timezone ?? '--'}</InfoRow>
+        <InfoRow label={t('label.ip.field.languages')}>{input?.languages?.join(', ') ?? '--'}</InfoRow>
+        <InfoRow label={t('label.ip.field.createdAt')}>{input?.createdAt ? formatTime(input.createdAt) : '--'}</InfoRow>
+      </div> :
+        <p className="m-0 py-1 text-[12px] leading-[18px] text-[--ant-color-text-secondary]">{t('label.ip.disabled-tip')}</p>}
+    </PanelSection>
 
-    <div>
-      <div className="ms-1 mb-2 font-bold">{t('label.ip.current')}</div>
-      <div className="relative p-1 bg-[--ant-color-bg-container] rounded-lg">
-        {isPending && <div className="absolute inset-0 flex justify-center items-center">
-          <Spin indicator={<LoadingOutlined spin />} />
-        </div>}
-        <table className="border-separate border-spacing-x-4">
-          <tbody className="[&_td:first-child]:text-end [&_td:last-child]:text-start">
-            <tr>
-              <td>{t('label.ip.field.ip')}</td>
-              <td>{input?.ip ?? '--'}</td>
-            </tr>
-            <tr>
-              <td>{t('label.ip.field.countryCode')}</td>
-              <td>{input?.countryCode ?? '--'}</td>
-            </tr>
-            <tr>
-              <td>{t('label.ip.field.timezone')}</td>
-              <td>{input?.timezone ?? '--'}</td>
-            </tr>
-            <tr>
-              <td>{t('label.ip.field.languages')}</td>
-              <td>{input?.languages?.join(', ') ?? '--'}</td>
-            </tr>
-            <tr>
-              <td>{t('label.ip.field.createdAt')}</td>
-              <td>{input?.createdAt ? new Date(input.createdAt).toLocaleString() : '--'}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div className="mt-2 flex justify-end">
-        <Button onClick={reIpInfo}>{t('label.ip.refresh')}</Button>
-      </div>
-    </div>
-
-    <hr className="my-2 text-default-200" />
-
-    <div>
-      <div className="ms-1 mb-2 font-bold">{t('e.config')}</div>
-
-      <div className="px-3 bg-[--ant-color-bg-container] rounded-lg">
-        <ConfigItemX
-          label={t('item.title.ip-module.enable-languages')}
-          endContent={<TipIcon.Question content={<ConfigDesc desc={t('item.desc.ip-module.enable-languages')} />} />}
-        >
-          <Switch
-            className="[&_.ant-switch-inner>span]:font-bold"
-            checked={action.enableLanguages}
-            onChange={async (checked) => {
-              if (action.enableLanguages !== checked) {
-                action.enableLanguages = checked
-                await saveConfigAsync();
-                await reIpInfo();
-              }
-            }}
-          />
-        </ConfigItemX>
-
-        <ConfigItemX
-          label={t('item.title.ip-module.enable-timezone')}
-          endContent={<TipIcon.Question content={<ConfigDesc desc={t('item.desc.ip-module.enable-timezone')} />} />}
-        >
-          <Switch
-            className="[&_.ant-switch-inner>span]:font-bold"
-            checked={action.enableTimezone}
-            onChange={async (checked) => {
-              if (action.enableTimezone !== checked) {
-                action.enableTimezone = checked
-                await saveConfigAsync();
-                await reIpInfo();
-              }
-            }}
-          />
-        </ConfigItemX>
-      </div>
-    </div>
+    <DnsLeakSection />
 
   </div> : <Spin indicator={<LoadingOutlined spin />} />
 }

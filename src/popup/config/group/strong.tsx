@@ -23,6 +23,7 @@ export const STRONG_FP_ITEMS: Pair<keyof HookFingerprint, HookFingerprintKey>[] 
   ['other', 'webgl'],
   ['other', 'audio'],
   ['other', 'webrtc'],
+  ['other', 'dnsPrefetch'],
   ['other', 'webgpu'],
   ['other', 'font'],
   ['other', 'domRect'],
@@ -66,6 +67,10 @@ export const StrongFpConfigGroup = memo(() => {
       <HookModeCard color='warning' isDescArray tags={unstableTag} types={switchTypes}>
         <HookModeSelector types={switchTypes} />
       </HookModeCard>
+    </HookModeProvider>
+
+    <HookModeProvider obj={fp.other} name='dnsPrefetch'>
+      <HookModeCard isDescArray types={disabledTypes} />
     </HookModeProvider>
 
     <HookModeProvider obj={fp.other} name='webgpu'>

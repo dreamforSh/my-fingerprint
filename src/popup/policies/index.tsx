@@ -1,8 +1,9 @@
 import { useDebounceCallback } from "@/utils/hooks"
-import { Button, Input, Popconfirm, Segmented, Space } from "antd"
+import { Button, Input, Popconfirm, Segmented, Space, Tooltip } from "antd"
 import { useMemo, useState } from "react"
 import {
-  DeleteOutlined,
+  ClearOutlined,
+  GlobalOutlined,
   PlusOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
@@ -33,10 +34,12 @@ export const PoliciesView = (props: WhitelistProps) => {
     savePolicies: s.savePolicies,
   })))
 
+  const isBlacklistMode = !!policies?.isBlacklistMode
+
   const siteList = useMemo(() => {
     if (!policies) return [];
     return policies.isBlacklistMode ? policies.blacklist : policies.whitelist
-  }, [version])
+  }, [version, policies])
 
   const filteredList = useMemo(() => {
     return siteList.filter((item) => item.includes(filterValue))
@@ -45,7 +48,7 @@ export const PoliciesView = (props: WhitelistProps) => {
   const addItemHelper = () => {
     if (!policies) return;
     try {
-      const url = new URL(`http://${addValue}`)
+      const url = new URL(`http://${addValue.trim()}`)
       if (siteList.includes(url.hostname)) {
         /* 域名重复 */
         props.msgApi?.error(t('tip.domain.exist'))
@@ -92,58 +95,84 @@ export const PoliciesView = (props: WhitelistProps) => {
     savePolicies()
   }
 
+  const emptyTip = siteList.length === 0 ?
+    (isBlacklistMode ? t('label.policies.empty-inject') : t('label.policies.empty-exclude')) :
+    t('tip.data.empty')
+
   return <section className="h-full flex flex-col gap-2">
     <Segmented<boolean>
       block
-      value={!!policies?.isBlacklistMode}
+      value={isBlacklistMode}
       onChange={switchIsBlacklistMode}
       options={[
         { value: false, label: t('label.policies.exclude-only') },
         { value: true, label: t('label.policies.inject-only') },
       ]}
     />
-    <div className="h-full flex flex-col rounded-lg bg-[--ant-color-bg-container]">
-      <Space.Compact>
+    <div className="grow min-h-0 flex flex-col rounded-lg overflow-hidden bg-[--ant-color-bg-container]">
+      <div className="p-2 flex items-center gap-2 border-0 border-b border-solid border-[--ant-color-split]">
         <Input
-          className="rounded-lg"
-          suffix={<SearchOutlined />}
-          placeholder="example.com"
-          onInput={({ target }: any) => debounceSetFilterValue(target.value)} />
+          variant="filled"
+          allowClear
+          prefix={<SearchOutlined className="text-[--ant-color-text-tertiary]" />}
+          placeholder={t('label.policies.search')}
+          aria-label={t('label.policies.search')}
+          onChange={({ target }) => debounceSetFilterValue(target.value)} />
+        <span className="shrink-0 text-[12px] tabular-nums text-[--ant-color-text-secondary]">
+          {t('label.policies.count', { count: siteList.length })}
+        </span>
         <Popconfirm title={t('tip.domain.remove-all')}
-          placement='topLeft'
+          placement='bottomRight'
           okText={t('g.confirm')}
           cancelText={t('g.cancel')}
           okType='danger'
+          disabled={siteList.length === 0}
           onConfirm={cleanItem}
-          children={<Button icon={<DeleteOutlined />} disabled={siteList.length === 0} />}
-        />
-      </Space.Compact>
-      <section className="overflow-y-auto no-scrollbar grow flex flex-col">
-        {filteredList.map((item) => <WhitelistItem key={item} item={item} filterValue={filterValue} onDelete={deleteItem} />)}
-      </section>
-      <Space.Compact>
-        <Input value={addValue} placeholder="example.com"
-          onChange={({ target }) => setAddValue(target.value)}
-          onKeyDown={({ key }) => key === 'Enter' && addItemHelper()} />
-        <Popconfirm
-          disabled={!confirmContent}
-          title={t('tip.domain.remove-child')}
-          placement='topRight'
-          open={!!confirmContent}
-          onOpenChange={(open) => !open && setConfirmContent(undefined)}
-          onConfirm={() => {
-            if (!confirmContent) return;
-            addItem(confirmContent)
-            setConfirmContent(undefined)
-          }}
-          onCancel={() => setConfirmContent(undefined)}
-          okText={t('g.confirm')}
-          cancelText={t('g.cancel')}
-          okType='danger' >
-          <Button icon={<PlusOutlined />}
-            disabled={!addValue} onClick={!confirmContent ? addItemHelper : undefined} />
+        >
+          <Tooltip title={t('label.policies.clear')} placement="topRight">
+            <Button
+              type="text"
+              danger
+              icon={<ClearOutlined />}
+              disabled={siteList.length === 0}
+              aria-label={t('label.policies.clear')} />
+          </Tooltip>
         </Popconfirm>
-      </Space.Compact>
+      </div>
+      {filteredList.length ?
+        <ul className="m-0 p-0 list-none overflow-y-auto no-scrollbar grow">
+          {filteredList.map((item) => <WhitelistItem key={item} item={item} filterValue={filterValue} onDelete={deleteItem} />)}
+        </ul> :
+        <div className="grow px-6 flex flex-col items-center justify-center gap-2 text-center text-[12px] leading-[18px] text-[--ant-color-text-tertiary]">
+          <GlobalOutlined className="text-[28px] text-[--ant-color-text-quaternary]" />
+          {emptyTip}
+        </div>}
+      <div className="p-2 border-0 border-t border-solid border-[--ant-color-split]">
+        <Space.Compact className="w-full">
+          <Input value={addValue} placeholder={t('label.policies.add')}
+            aria-label={t('label.policies.add')}
+            onChange={({ target }) => setAddValue(target.value)}
+            onKeyDown={({ key }) => key === 'Enter' && addValue.trim() && addItemHelper()} />
+          <Popconfirm
+            disabled={!confirmContent}
+            title={t('tip.domain.remove-child')}
+            placement='topRight'
+            open={!!confirmContent}
+            onOpenChange={(open) => !open && setConfirmContent(undefined)}
+            onConfirm={() => {
+              if (!confirmContent) return;
+              addItem(confirmContent)
+              setConfirmContent(undefined)
+            }}
+            onCancel={() => setConfirmContent(undefined)}
+            okText={t('g.confirm')}
+            cancelText={t('g.cancel')}
+            okType='danger' >
+            <Button type="primary" icon={<PlusOutlined />} aria-label={t('label.policies.add')}
+              disabled={!addValue.trim()} onClick={!confirmContent ? addItemHelper : undefined} />
+          </Popconfirm>
+        </Space.Compact>
+      </div>
     </div>
   </section>
 }

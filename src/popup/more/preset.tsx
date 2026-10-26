@@ -7,6 +7,7 @@ import { useShallow } from "zustand/shallow"
 import { useStorageStore } from "../stores/storage"
 import { useI18n } from "@/utils/hooks"
 import { HookType } from "@/types/enum"
+import { cn } from "@/utils/style"
 
 type PresetItem = {
   file: string
@@ -154,7 +155,7 @@ const PresetPanel = ({ }: {
     </div> :
     <div className="w-full min-h-[220px] max-h-[320px] flex flex-col">
       <div className="w-full flex justify-between items-center pb-2 border-b border-[--ant-color-border-secondary]">
-        <span className="text-xs font-semibold text-[--ant-color-text-secondary]">
+        <span className="text-[12px] text-[--ant-color-text-secondary]">
           {t('preset.count', { count: profiles.length })}
         </span>
         <Button
@@ -184,7 +185,7 @@ const PresetPanel = ({ }: {
                 <PresetItemView
                   key={p.id}
                   title={p.name}
-                  className={`custom:${p.id}` === selectedKey ? 'bg-[--ant-color-primary-bg] font-medium text-[--ant-color-primary]' : undefined}
+                  isSelected={`custom:${p.id}` === selectedKey}
                   onSelect={() => setSelectedKey(`custom:${p.id}`)}
                 />
               ))
@@ -203,7 +204,7 @@ const PresetPanel = ({ }: {
                 <PresetItemView
                   key={v.file}
                   title={asLang(v.name)}
-                  className={`local:${v.file}` === selectedKey ? 'bg-[--ant-color-primary-bg]' : undefined}
+                  isSelected={`local:${v.file}` === selectedKey}
                   onSelect={() => setSelectedKey(`local:${v.file}`)}
                 />
               ))}
@@ -220,7 +221,7 @@ const PresetPanel = ({ }: {
                 <PresetItemView
                   key={v.file}
                   title={asLang(v.name)}
-                  className={`online:${v.file}` === selectedKey ? 'bg-[--ant-color-primary-bg]' : undefined}
+                  isSelected={`online:${v.file}` === selectedKey}
                   onSelect={() => setSelectedKey(`online:${v.file}`)}
                 />
               ))}
@@ -242,7 +243,7 @@ const PresetPanel = ({ }: {
           ) : infoProps ? (
             <PresetInfoView {...infoProps} onApply={onApplyStaticPreset} />
           ) : (
-            <div className="h-full flex-center text-xs text-[--ant-color-text-quaternary]">
+            <div className="h-full flex-center text-[12px] text-[--ant-color-text-quaternary]">
               {t('tip.data.please-select')}
             </div>
           )}
@@ -260,7 +261,7 @@ const PresetPanel = ({ }: {
         destroyOnClose
       >
         <div className="py-2 flex flex-col gap-2">
-          <label className="text-xs text-[--ant-color-text-secondary]">
+          <label className="text-[12px] text-[--ant-color-text-secondary]">
             {t('preset.input-name')}
           </label>
           <Input
@@ -278,18 +279,24 @@ const PresetPanel = ({ }: {
 /**
  * 预设项列表项
  */
-const PresetItemView = ({ title, onSelect, className }: {
+const PresetItemView = ({ title, onSelect, isSelected }: {
   title?: string
   onSelect?: () => void
-  className?: string
+  isSelected?: boolean
 }) => {
-  return <div
-    className={"px-2 py-1 text-xs truncate rounded hover:bg-[--ant-color-primary-bg-hover] cursor-pointer duration-200 " + (className ?? '')}
+  return <button
+    type="button"
+    className={cn(
+      "w-full px-2 py-1 block text-left text-[13px] leading-[20px] truncate rounded border-0 bg-transparent text-inherit cursor-pointer duration-200",
+      "hover:bg-[--ant-color-fill-tertiary] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[--ant-color-primary]",
+      isSelected && "bg-[--ant-color-primary-bg] hover:bg-[--ant-color-primary-bg-hover] font-medium text-[--ant-color-primary]",
+    )}
+    aria-pressed={isSelected}
     onClick={onSelect}
     title={title}
   >
-    <span>{title ?? 'null'}</span>
-  </div>
+    {title ?? 'null'}
+  </button>
 }
 
 /**
@@ -327,7 +334,7 @@ const CustomProfileInfoView = ({
   const summary = useMemo(() => {
     const fp = profile.config?.fp
     const ch = fp?.navigator?.clientHints
-    let platform = '默认'
+    let platform = t('preset.hook.default')
     let brand = ''
     if (ch && ch.type === HookType.value && (ch as any).value) {
       const val = (ch as any).value
@@ -337,17 +344,8 @@ const CustomProfileInfoView = ({
     }
 
     const formatHook = (type?: HookType) => {
-      switch (type) {
-        case HookType.default: return '默认'
-        case HookType.value: return '自定义'
-        case HookType.page: return '标签页随机'
-        case HookType.browser: return '启动随机'
-        case HookType.domain: return '域名随机'
-        case HookType.global: return '全局随机'
-        case HookType.enabled: return '已启用'
-        case HookType.disabled: return '已禁用'
-        default: return '默认'
-      }
+      const name = type == null ? undefined : HookType[type]
+      return t('preset.hook.' + (name ?? 'default'))
     }
 
     const canvas = formatHook(fp?.other?.canvas?.type)
@@ -363,14 +361,14 @@ const CustomProfileInfoView = ({
       webrtc,
       audio,
     }
-  }, [profile.config])
+  }, [profile.config, t])
 
   const dateStr = useMemo(() => {
     const d = new Date(profile.updatedAt || profile.createdAt)
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
   }, [profile.createdAt, profile.updatedAt])
 
-  return <div className="h-full flex flex-col gap-2 overflow-y-auto no-scrollbar text-xs">
+  return <div className="h-full flex flex-col gap-2 overflow-y-auto no-scrollbar text-[12px]">
     <div className="flex items-center justify-between gap-1">
       <div className="flex items-center gap-1">
         <Tag color="cyan">{t('preset.my-presets')}</Tag>
@@ -379,7 +377,7 @@ const CustomProfileInfoView = ({
     </div>
 
     {/* 预设名称编辑 */}
-    <div className="flex items-center gap-1 font-bold text-sm">
+    <div className="flex items-center gap-1 font-bold text-[14px]">
       {isEditing ? (
         <div className="flex items-center gap-1 w-full">
           <Input
@@ -398,7 +396,7 @@ const CustomProfileInfoView = ({
             <Button
               size="small"
               type="text"
-              icon={<EditOutlined className="text-xs text-[--ant-color-text-tertiary]" />}
+              icon={<EditOutlined className="text-[12px] text-[--ant-color-text-tertiary]" />}
               onClick={() => setIsEditing(true)}
             />
           </Tooltip>
@@ -507,14 +505,14 @@ const PresetInfoView = ({ mode, item, onApply }: {
   return isLoading ?
     <div className="h-full flex-center"><Spin indicator={<LoadingOutlined spin />} /></div> :
     preset == null ?
-      <div className="h-full flex-center text-xs text-[--ant-color-text-quaternary]">{t('tip.data.unsupport')}</div> :
-      <div className="h-full flex flex-col gap-2 overflow-y-auto no-scrollbar text-xs">
+      <div className="h-full flex-center text-[12px] text-[--ant-color-text-quaternary]">{t('tip.data.unsupport')}</div> :
+      <div className="h-full flex flex-col gap-2 overflow-y-auto no-scrollbar text-[12px]">
         <div>
           <Tag>{t('g.' + mode)}</Tag>
           {preset.version && <Tag>v{preset.version}</Tag>}
           {preset.version != null && manifest.version !== preset.version && <Tag color='error'>{t('tip.version.mismatch')}</Tag>}
         </div>
-        <p className="font-bold text-sm m-0">{asLang(item.name) ?? 'null'}</p>
+        <p className="font-bold text-[14px] m-0">{asLang(item.name) ?? 'null'}</p>
         <p className="text-[--ant-color-text-secondary] m-0 leading-relaxed">{asLang(item.description) ?? 'null'}</p>
         <div className="mt-auto pt-2">
           <Popconfirm

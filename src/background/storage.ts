@@ -4,7 +4,7 @@ import { reRequestHeader } from "./request";
 import { HookType } from '@/types/enum'
 import { hasUserScripts, reRegisterScript } from "./script";
 import { logManager } from "@/utils/log";
-import { setWebRTCPolicy } from "./privacy";
+import { setDnsPrefetchPolicy, setWebRTCPolicy } from "./privacy";
 import { domainMergeDedup } from "@/utils/url";
 import { reIpInfoAlarm } from "./ip-info";
 import { reActionIcon } from "./icon";
@@ -83,6 +83,7 @@ export const genDefaultLocalStorage = (): LocalStorage => {
           audio: { type: HookType.default },
           webgl: { type: HookType.page },
           webrtc: { type: HookType.default },
+          dnsPrefetch: { type: HookType.default },
           font: { type: HookType.default },
           webgpu: { type: HookType.default },
           domRect: { type: HookType.default },
@@ -377,6 +378,10 @@ export const importContext = async (data: DeepPartial<LocalStorage>) => {
  * 初始化之后执行
  */
 const onAfterInit = async ({ storage }: LocalStorageContext) => {
+  if (storage.config.fp.other.dnsPrefetch?.type === HookType.disabled) {
+    setDnsPrefetchPolicy(true).catch(() => { })
+  }
+
   const webrtcMode = storage.config.fp.other.webrtc
   if (webrtcMode.type === HookType.enabled) {
     await setWebRTCPolicy({})
@@ -407,6 +412,14 @@ const onBeforeUpdateContext = async ({ storage }: LocalStorageContext, obj: Deep
     } else {
       await setWebRTCPolicy().catch(fallbackFn);
     }
+  }
+
+  /** DNS 预取 */
+  const dnsPrefetchNext = obj.config?.fp?.other?.dnsPrefetch;
+  if (dnsPrefetchNext && dnsPrefetchNext.type !== storage.config.fp.other.dnsPrefetch?.type) {
+    await setDnsPrefetchPolicy(dnsPrefetchNext.type === HookType.disabled).catch(() => {
+      dnsPrefetchNext.type = HookType.default;
+    });
   }
 }
 

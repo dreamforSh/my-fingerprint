@@ -6,6 +6,7 @@ import { reRequestHeader } from "./request";
 import { logManager } from '@/utils/log';
 import { removeBrowsingData } from "./browsing-data";
 import { reIpInfo, reIpInfoAlarm } from "./ip-info";
+import { checkDnsLeak } from "./dns-leak";
 import { getCsp, watchCsp } from "./csp";
 
 watchCsp()
@@ -134,6 +135,15 @@ chrome.runtime.onMessage.addListener(((msg, sender, sendResponse) => {
     case 'ip.refresh': {
       reIpInfo().then((v) => {
         sendResponse<'ip.refresh'>(v)
+      })
+      return true
+    }
+    case 'dns.check': {
+      checkDnsLeak().then((v) => {
+        sendResponse<'dns.check'>(v)
+      }).catch((e) => {
+        logger.warn('dns.check failed:', e)
+        sendResponse<'dns.check'>(undefined)
       })
       return true
     }

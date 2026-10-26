@@ -1,11 +1,17 @@
 import { useTranslation } from "react-i18next";
+import {
+  ClearOutlined,
+  CloudSyncOutlined,
+  FileTextOutlined,
+  ProfileOutlined,
+} from '@ant-design/icons';
 import MoreConfigView from "./config";
 import SubscribeView from "./subscribe";
 import TipIcon from "@/components/data/tip-icon";
 import { Md } from "@/components/data/markdown";
 import PresetPanel from "./preset";
 import SiteCleanupView from "./site-cleanup";
-import { cn } from "@/utils/style";
+import { PanelSection } from "../layout/panel-section";
 
 export type MoreViewProps = {
 }
@@ -13,45 +19,41 @@ export type MoreViewProps = {
 export const MoreView = ({ }: MoreViewProps) => {
   const [t] = useTranslation()
 
-  return <div className="h-full overflow-y-auto no-scrollbar flex flex-col gap-4">
-    <ItemView label={t('label.config-file')}>
-      <MoreConfigView className="flex flex-wrap justify-center items-center gap-2" />
-    </ItemView>
+  return <div className="h-full overflow-y-auto no-scrollbar flex flex-col gap-3 pb-1">
+    <PanelSection
+      icon={<ProfileOutlined />}
+      title={t('label.preset-panel')}
+      bodyClassName="p-2"
+    >
+      <PresetPanel />
+    </PanelSection>
 
-    <ItemView label={<>
-      {t('label.subscribe')}
-      <TipIcon.Question content={<Md>{t('desc.subscribe', { joinArrays: '\n\n' })}</Md>} />
-    </>}>
+    <PanelSection
+      icon={<FileTextOutlined />}
+      title={t('label.config-file')}
+      bodyClassName="p-2"
+    >
+      <MoreConfigView className="grid grid-cols-2 gap-2 [&_.ant-btn]:w-full" />
+    </PanelSection>
+
+    <PanelSection
+      icon={<CloudSyncOutlined />}
+      title={t('label.subscribe')}
+      help={<TipIcon.Question content={<Md>{t('desc.subscribe', { joinArrays: '\n\n' })}</Md>} />}
+      bodyClassName="p-2"
+    >
       <SubscribeView />
-    </ItemView>
+    </PanelSection>
 
-    <ItemView
-      label={<>
-        {t('label.site-cleanup')}
-        <TipIcon.Question content={<Md>{t('desc.site-cleanup', { joinArrays: '\n\n' })}</Md>} />
-      </>}
-      className="p-0"
+    <PanelSection
+      icon={<ClearOutlined />}
+      title={t('label.site-cleanup')}
+      help={<TipIcon.Question content={<Md>{t('desc.site-cleanup', { joinArrays: '\n\n' })}</Md>} />}
+      bodyClassName="p-0 overflow-hidden"
     >
       <SiteCleanupView />
-    </ItemView>
-
-    <ItemView label={t('label.preset-panel')}>
-      <PresetPanel />
-    </ItemView>
+    </PanelSection>
   </div>
-}
-
-const ItemView = ({ label, className, children }: {
-  label: React.ReactNode
-  className?: string
-  children: React.ReactNode
-}) => {
-  return <section className="flex flex-col justify-center items-center gap-2">
-    <h3 className="text-sm flex items-center justify-center gap-1">{label}</h3>
-    <div className={cn("bg-[--ant-color-bg-container] w-full p-2 rounded-lg overflow-hidden", className)}>
-      {children}
-    </div>
-  </section>
 }
 
 export default MoreView
