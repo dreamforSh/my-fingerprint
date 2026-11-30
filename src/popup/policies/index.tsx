@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import { useStorageStore } from "../stores/storage";
 import { useShallow } from "zustand/shallow";
 import { existParentDomain, existChildDomain } from "@/utils/base";
+import { normalizeDomain } from "@/utils/url";
 
 export type WhitelistProps = {
   msgApi?: MessageInstance
@@ -47,28 +48,36 @@ export const PoliciesView = (props: WhitelistProps) => {
 
   const addItemHelper = () => {
     if (!policies) return;
-    try {
-      const url = new URL(`http://${addValue.trim()}`)
-      if (siteList.includes(url.hostname)) {
-        /* 域名重复 */
-        props.msgApi?.error(t('tip.domain.exist'))
-      } else if (existParentDomain(siteList, url.hostname)) {
-        /* 存在父域名 */
-        props.msgApi?.error(t('tip.domain.parent-exist'))
-      } else if (existChildDomain(siteList, url.hostname)) {
-        /* 子域名存在 */
-        setConfirmContent(url.hostname)
-      } else {
-        /* 直接添加 */
-        addItem(url.hostname)
-      }
-    } catch (err) {
+    const hostname = normalizeDomain(addValue)
+    if (!hostname) {
       props.msgApi?.error(t('tip.action.input-hostname'))
+      return;
+    }
+    if (siteList.includes(hostname)) {
+      /* 域名重复 */
+      props.msgApi?.error(t('tip.domain.exist'))
+    } else if (existParentDomain(siteList, hostname)) {
+      /* 存在父域名 */
+      props.msgApi?.error(t('tip.domain.parent-exist'))
+    } else if (existChildDomain(siteList, hostname)) {
+      /* 子域名存在 */
+      setConfirmContent(hostname)
+    } else {
+      /* 直接添加 */
+      addItem(hostname)
     }
   }
 
-  const addItem = (item: string) => {
+  const addItem = (item: string, removeChildren = false) => {
     if (!policies) return;
+    if (removeChildren) {
+      const suffix = '.' + item
+      for (let i = siteList.length - 1; i >= 0; i--) {
+        if (('.' + siteList[i]).endsWith(suffix)) {
+          siteList.splice(i, 1)
+        }
+      }
+    }
     siteList.push(item)
     setAddValue('')
     savePolicies()
@@ -161,7 +170,7 @@ export const PoliciesView = (props: WhitelistProps) => {
             onOpenChange={(open) => !open && setConfirmContent(undefined)}
             onConfirm={() => {
               if (!confirmContent) return;
-              addItem(confirmContent)
+              addItem(confirmContent, true)
               setConfirmContent(undefined)
             }}
             onCancel={() => setConfirmContent(undefined)}

@@ -154,7 +154,7 @@ Click the extension icon to open the panel:
 The extension does not collect or upload browsing data. The only network requests it makes itself are:
 
 - Checking for new versions and fetching online presets: GitHub (`api.github.com`, `raw.githubusercontent.com`)
-- IP module (when enabled): `ip-api.com`, for the timezone and languages of your public IP
+- IP module (when enabled): `get.geojs.io` (fallback `ipwho.is`), for the timezone and languages of your public IP; manual DNS leak tests query `*.edns.ip-api.com`
 - Subscription (when an address is set): the address you entered
 
 ## <img src="images/icons/flask.svg" width="22" height="22" align="absmiddle" alt="" /> Testing <a id="testing"></a>

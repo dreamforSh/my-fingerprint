@@ -30,6 +30,18 @@ export const seededEl = <T>(arr: Readonly<T[]>, seed: number): T => {
   return arr[seed % arr.length];
 }
 
+export const RANDOM_LANGS: readonly (readonly string[])[] = [
+  ['en-US', 'en'],
+  ['en-GB', 'en'],
+  ['ja-JP', 'ja'],
+  ['de-DE', 'de'],
+  ['fr-FR', 'fr'],
+]
+
+export const resolveLanguagesBySeed = (seed: number): readonly string[] => {
+  return seededEl(RANDOM_LANGS, seed)
+}
+
 /**
  * 数组洗牌
  */
@@ -114,6 +126,26 @@ export const tryUrl = (url: string) => {
     return new URL(url);
   } catch (err) {
     return undefined
+  }
+}
+
+/**
+ * 归一化并校验域名（支持从完整 URL 或 `*.example.com` 提取主机名，拒绝含非法字符或 IPv6 方括号的输入）
+ */
+export const normalizeDomain = (raw?: string | null): string | undefined => {
+  if (!raw || typeof raw !== 'string') return undefined;
+  let s = raw.trim().toLowerCase();
+  if (!s) return undefined;
+  if (s.startsWith('*.')) s = s.slice(2);
+  try {
+    const u = s.includes('://') ? new URL(s) : new URL(`http://${s}`);
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+    if (!host || host.startsWith('.') || host.includes('[') || host.includes(']')) {
+      return undefined;
+    }
+    return host;
+  } catch (_) {
+    return undefined;
   }
 }
 

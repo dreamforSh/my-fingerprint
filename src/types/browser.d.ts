@@ -17,3 +17,11 @@ declare var TrustedTypePolicy: {
   prototype: TrustedTypePolicy;
   new(name: string, policy: string): TrustedTypePolicy;
 } | undefined
+
+interface Navigator {
+  readonly deviceMemory?: number;
+}
+
+interface WorkerNavigator {
+  readonly deviceMemory?: number;
+}

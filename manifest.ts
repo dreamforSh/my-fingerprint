@@ -25,7 +25,7 @@ const VALUES = {
     js: ["src/scripts/content.ts"],
     run_at: "document_start",
     match_about_blank: true,
-    // all_frames: true,
+    all_frames: true,
   },
 }
 

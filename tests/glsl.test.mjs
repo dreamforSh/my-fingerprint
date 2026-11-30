@@ -35,6 +35,14 @@ test('addFragColorOffset offsets every non-constant assignment', () => {
     addFragColorOffset(es3, OFFSET),
     `#version 300 es\nout vec4 o;void main(){ if (a) { o = vec4(0.0); return; } o = ${OFFSET} + (vec4(v, 1.0)); }`,
   )
+  assert.equal(
+    addFragColorOffset('void main(){ gl_FragData[0]   = vec4(v, 1.0); }', OFFSET),
+    `void main(){ gl_FragData[0] = ${OFFSET} + (vec4(v, 1.0)); }`,
+  )
+  assert.equal(
+    addFragColorOffset('#version 300 es\nout vec4 o;void main(){ o.rgb   = vec3(v); }', OFFSET),
+    `#version 300 es\nout vec4 o;void main(){ o.rgb = ${OFFSET}.rgb + (vec3(v)); }`,
+  )
 })
 
 test('addFragColorOffset leaves constant colors, comparisons, members and compound assignments unchanged', () => {

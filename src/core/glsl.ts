@@ -19,6 +19,50 @@ const isIdentChar = (c: string | undefined) => c != null && (
 )
 
 /**
+ * 将单行注释 // 与块注释中的内容替换为空格，保留换行与全部字符下标：
+ * 既避免注释中的 gl_Position 让片元着色器被跳过，也避免注释中的伪赋值破坏正常代码编译
+ */
+export const blankComments = (source: string): string => {
+  if (strIndexOf(source, '/') === -1) return source
+  let res = ''
+  let last = 0
+  let i = 0
+  const len = source.length
+  while (i < len) {
+    if (source[i] === '/' && source[i + 1] === '/') {
+      res += strSlice(source, last, i)
+      let spaces = '  '
+      i += 2
+      while (i < len && source[i] !== '\n' && source[i] !== '\r') {
+        spaces += ' '
+        i++
+      }
+      res += spaces
+      last = i
+      continue
+    }
+    if (source[i] === '/' && source[i + 1] === '*') {
+      res += strSlice(source, last, i)
+      let spaces = '  '
+      i += 2
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) {
+        spaces += (source[i] === '\n' || source[i] === '\r') ? source[i] : ' '
+        i++
+      }
+      if (i < len) {
+        spaces += '  '
+        i += 2
+      }
+      res += spaces
+      last = i
+      continue
+    }
+    i++
+  }
+  return last === 0 ? source : res + strSlice(source, last)
+}
+
+/**
  * 查找独立的标识符（前后都不是标识符字符）
  */
 const findIdent = (source: string, name: string, from: number) => {
@@ -66,48 +110,93 @@ export const isConstantExpr = (expr: string) => {
 const OUT_RE = /\bout\s+(?:(?:lowp|mediump|highp)\s+)?vec4\s+([A-Za-z_]\w*)/g
 
 /**
- * 片元着色器的颜色输出：GLSL ES 1.00 的 gl_FragColor，GLSL ES 3.00 中声明为 out vec4 的变量
+ * 片元着色器的颜色输出：GLSL ES 1.00 的 gl_FragColor / gl_FragData，GLSL ES 3.00 中声明为 out vec4 的变量
  * 写入 gl_Position 的是顶点着色器，返回空
  */
 export const fragmentOutputs = (source: string): string[] => {
+  const masked = blankComments(source)
   const names: string[] = []
-  if (findIdent(source, 'gl_Position', 0) !== -1) return names;
-  if (findIdent(source, 'gl_FragColor', 0) !== -1) names[names.length] = 'gl_FragColor'
+  if (findIdent(masked, 'gl_Position', 0) !== -1) return names;
+  if (findIdent(masked, 'gl_FragColor', 0) !== -1) names[names.length] = 'gl_FragColor'
+  if (findIdent(masked, 'gl_FragData', 0) !== -1) names[names.length] = 'gl_FragData'
   OUT_RE.lastIndex = 0
   let m: RegExpExecArray | null
-  while ((m = regExec(OUT_RE, source)) !== null) {
+  while ((m = regExec(OUT_RE, masked)) !== null) {
     names[names.length] = m[1]
   }
   return names
 }
 
 /**
- * 为 `name = expr;` 形式的赋值叠加颜色偏移，常量赋值保持不变
+ * 解析颜色输出的分量掩码（如 .rgba、.rgb），返回对应的偏移表达式；不支持的掩码返回 undefined
+ */
+const swizzleOffsetOf = (swizzle: string, offset: string): string | undefined => {
+  if (swizzle === 'rgba' || swizzle === 'xyzw') return offset
+  if (swizzle === 'rgb' || swizzle === 'xyz') return offset + '.rgb'
+}
+
+/**
+ * 为 `name = expr;`、`gl_FragData[k] = expr;` 或 `name.rgb = expr;` 形式的赋值叠加颜色偏移，常量赋值保持不变
  */
 const offsetAssignments = (source: string, name: string, offset: string) => {
+  const masked = blankComments(source)
   let res = ''
   let last = 0
   let from = 0
   while (true) {
-    const at = findIdent(source, name, from)
+    const at = findIdent(masked, name, from)
     if (at === -1) break;
     from = at + name.length
     /* 排除其他对象的同名成员 a.name */
-    if (source[at - 1] === '.') continue;
+    if (masked[at - 1] === '.') continue;
 
     let i = from
-    while (isSpace(source[i])) i++
-    if (source[i] !== '=' || source[i + 1] === '=') continue;
-    i++
-    while (isSpace(source[i])) i++
+    let lhsEnd = from
+    while (isSpace(masked[i])) i++
 
-    const end = strIndexOf(source, ';', i)
+    /* gl_FragData[idx] 下标访问 */
+    if (name === 'gl_FragData') {
+      if (masked[i] !== '[') continue;
+      let depth = 0
+      while (i < masked.length) {
+        if (masked[i] === '[') depth++
+        else if (masked[i] === ']' && --depth === 0) {
+          i++
+          break
+        }
+        i++
+      }
+      if (depth !== 0) continue;
+      lhsEnd = i
+      while (isSpace(masked[i])) i++
+    }
+
+    /* 可选的分量掩码（如 .rgba、.rgb） */
+    let activeOffset = offset
+    if (masked[i] === '.') {
+      const sStart = i + 1
+      let sEnd = sStart
+      while (isIdentChar(masked[sEnd])) sEnd++
+      const swz = swizzleOffsetOf(strSlice(masked, sStart, sEnd), offset)
+      if (!swz) continue;
+      activeOffset = swz
+      i = sEnd
+      lhsEnd = i
+    }
+
+    while (isSpace(masked[i])) i++
+    if (masked[i] !== '=' || masked[i + 1] === '=') continue;
+    i++
+    while (isSpace(masked[i])) i++
+
+    const end = strIndexOf(masked, ';', i)
     if (end <= i) continue;
     from = end + 1
 
-    const expr = strSlice(source, i, end)
+    const expr = strSlice(masked, i, end)
     if (isConstantExpr(expr)) continue;
-    res += strSlice(source, last, at) + name + ' = ' + offset + ' + (' + expr + ');'
+    const lhs = strSlice(source, at, lhsEnd)
+    res += strSlice(source, last, at) + lhs + ' = ' + activeOffset + ' + (' + expr + ');'
     last = end + 1
   }
   return last === 0 ? source : res + strSlice(source, last)

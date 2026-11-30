@@ -35,15 +35,17 @@ export const ScriptConfigGroup = memo(() => {
     if (value === '') {
       config.seed.global = 0
       config.input.globalSeed = ''
+      saveConfig()
       return;
     }
 
     config.input.globalSeed = value
-    const _value = Number(value)
-    if (isNaN(_value)) {
-      config.seed.global = hashNumberFromString(value)
-    } else {
+    const trimmed = value.trim()
+    const _value = Number(trimmed)
+    if (trimmed !== '' && Number.isSafeInteger(_value) && _value >= 0) {
       config.seed.global = _value
+    } else {
+      config.seed.global = hashNumberFromString(value)
     }
 
     saveConfig()
@@ -82,8 +84,8 @@ export const ScriptConfigGroup = memo(() => {
       <div className="flex gap-1">
         <Input
           className="grow"
-          value={config.seed.global}
-          onInput={({ target }: any) => onSetGlobalSeed(target.value)}
+          value={config.input.globalSeed ?? String(config.seed.global ?? '')}
+          onChange={({ target }) => onSetGlobalSeed(target.value)}
         />
         <Tooltip title={t('g.random')}>
           <Button icon={<RedoOutlined />} onClick={() => {
@@ -102,7 +104,7 @@ export const ScriptConfigGroup = memo(() => {
         className="[&_.ant-switch-inner>span]:font-bold"
         checked={config.action.fastInject}
         onChange={async (v) => {
-          await requestPermission('userScripts')
+          if (v) await requestPermission('userScripts')
           onSetFastInject(v)
         }}
       />

@@ -5,7 +5,7 @@ import { hookTasks } from "./tasks";
 import { contentWindowOf, notify, notifyIframeOrigin } from './utils';
 import { logManager } from '@/utils/log';
 
-import { isCloudflareChallengeContext } from './cloudflare';
+import { isCloudflareChallengeContext, setCloudflareEnabled } from './cloudflare';
 import { channelWinKey } from './channel';
 import { guardTrap, stackRealmsOf, type StackRealm } from './stack';
 import {
@@ -142,11 +142,16 @@ export class FingerprintContext {
     }
 
     res.setPrototypeOf = (target: any, proto: any) => {
-      /* 原生对象的原型链成环时会抛错，代理需以原始对象模拟，如 Object.setPrototypeOf(fn, Object.create(fn)) */
-      let cyclic = this.useRaw(proto) === target
-      if (!cyclic && !this.isReg(proto) && proto != null && (typeof proto === 'object' || typeof proto === 'function')) {
-        const parent = getPrototypeOf(proto)
-        cyclic = this.isReg(parent) && this.useRaw(parent) === target
+      /* 原生对象的原型链成环时会抛错，代理需沿完整原型链模拟检测，如 Object.setPrototypeOf(fn, Object.create(Object.create(fn))) */
+      let cyclic = false
+      for (let p: any = proto, depth = 0; p != null && depth < 64; depth++) {
+        const rawP = this.useRaw(p)
+        if (rawP === target) {
+          cyclic = true
+          break
+        }
+        if (rawP == null || (typeof rawP !== 'object' && typeof rawP !== 'function')) break
+        p = getPrototypeOf(rawP)
       }
       if (cyclic) {
         if (weakSetHas(this.reflectMark, proto)) {
@@ -224,9 +229,11 @@ export class FingerprintContext {
       /* multi */
       for (let i = 0; i < key.length; i++) {
         const _k = key[i]
+        const raw = target[_k]
+        if (!raw || (typeof raw !== 'object' && typeof raw !== 'function')) continue;
         const _handler = typeof handler === 'function' ? handler(_k) : handler;
         if (_handler) {
-          target[_k] = this.newProxy(target[_k] as any, _handler);
+          target[_k] = this.newProxy(raw as any, _handler);
         }
       }
     } else {
@@ -421,6 +428,7 @@ export class FingerprintContext {
     this.gthis = gthis
     this.info = info
     this.conf = conf
+    setCloudflareEnabled(conf.action?.cloudflare?.enable !== false)
 
     this.myProxy = opt.myProxy ?? new NativeWeakSet()
     this.disown = opt.disown ?? new NativeWeakMap()
@@ -543,16 +551,17 @@ export class FingerprintContext {
    */
   public hookTarget = (target?: Window | HTMLIFrameElement | Node | null) => {
     if (!target) return;
+    const checkCf = this.conf.action?.cloudflare?.enable !== false
     try {
       const _t: any = target;
       /* window 是窗口对象自有的不可伪造属性；元素上读取会落到页面可改写的 Object.prototype */
       if (hasOwn(_t, 'window') && _t === _t.window) {
-        if (isCloudflareChallengeContext(_t)) return;
+        if (checkCf && isCloudflareChallengeContext(_t)) return;
         return FingerprintContext.hookWindow(_t, this);
       }
       const cw = contentWindowOf(_t)
       if (cw && cw === cw.window) {
-        if (isCloudflareChallengeContext(cw)) return;
+        if (checkCf && isCloudflareChallengeContext(cw)) return;
         return FingerprintContext.hookWindow(cw, this)
       }
     } catch (_) { }
@@ -560,10 +569,11 @@ export class FingerprintContext {
 
   /**
    * 生成注入 Worker 的脚本
-   * @param baseUrl Worker 原本的脚本地址（URL Worker 被换成 blob Worker 时），Worker 内据此修正相对地址
-   * 脚本源码与配置在注入时序列化（见 index.ts），这里只拼接基本类型，不调用页面可改写的方法
+   * @param baseUrl Worker 原本的脚本地址（blob Worker 的原 blob 地址，或 URL Worker 的原脚本地址），Worker 内据此还原 location 与相对路径
+   * @param extra 专用 Worker 启动时的临时地址自销毁选项
+   * 脚本源码与脱敏配置在注入时序列化（见 index.ts），这里只拼接基本类型，不调用页面可改写的方法
    */
-  public makeScript = (baseUrl?: string) => {
+  public makeScript = (baseUrl?: string, extra?: { selfRevoke?: boolean, revokeUrl?: string }) => {
     const src: string | undefined = this.args?.funSrc
     const name: string | undefined = this.args?.funName
     const conf: string | undefined = this.args?.confJson
@@ -571,6 +581,7 @@ export class FingerprintContext {
 
     const info = this.info
     const seed = this.seed
+    const logLevel: string | undefined = this.args?.logLevel
     const str = (v?: string) => v == null ? 'null' : stringify(v)
     const num = (v?: number) => v == null ? 'null' : '' + v
 
@@ -579,6 +590,7 @@ export class FingerprintContext {
       + ',"seed":' + num(info.seed)
       + ',"hooked":' + (info.hooked ? 'true' : 'false')
       + ',"browser":' + str(info.browser)
+      + (info.workerBlob ? ',"workerBlob":' + str(info.workerBlob) : '')
       + '},"conf":' + conf
       + ',"seed":{'
       + '"page":' + num(seed.page)
@@ -586,7 +598,10 @@ export class FingerprintContext {
       + ',"browser":' + num(seed.browser)
       + ',"global":' + num(seed.global)
       + '}'
+      + (logLevel && logLevel !== 'NONE' ? ',"logLevel":' + str(logLevel) : '')
       + (baseUrl ? ',"baseUrl":' + str(baseUrl) : '')
+      + (extra?.selfRevoke ? ',"selfRevoke":true' : '')
+      + (extra?.revokeUrl ? ',"revokeUrl":' + str(extra.revokeUrl) : '')
       + '}'
     return src + ';' + name + '({options:' + options + '});';
   }

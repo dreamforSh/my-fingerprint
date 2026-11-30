@@ -336,10 +336,10 @@ const CustomProfileInfoView = ({
     const ch = fp?.navigator?.clientHints
     let platform = t('preset.hook.default')
     let brand = ''
-    if (ch && ch.type === HookType.value && (ch as any).value) {
-      const val = (ch as any).value
-      platform = val.platform || ''
-      const b0 = val.brands?.[0]
+    if (ch && ch.type === HookType.value && ch.value) {
+      const val = ch.value
+      platform = val.uaData?.platform || val.ua?.platform || ''
+      const b0 = val.uaData?.versions?.[0]
       if (b0) brand = `${b0.brand} ${b0.version?.split('.')[0] || ''}`
     }
 

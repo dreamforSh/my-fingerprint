@@ -7,7 +7,7 @@ import {
   channelWinKey, derivePageSeed, initChannel, onChannelMessage, onContentEvent, postToWindow, relayNotice, sign,
   splitPayload,
 } from "./channel";
-import { defineProperty, fnToString, stringify } from "./intrinsics";
+import { apply, defineProperty, fnToString, nullObject, strSlice, stringify } from "./intrinsics";
 
 const logger = logManager.createLogger(__LOG_PREFIX_FILE_PATH__);
 
@@ -29,6 +29,43 @@ const hostOfOrigin = (origin: string): string | undefined => {
   } catch (_) { }
 }
 
+/**
+ * 判断站点策略是否允许注入（true 表示需要注入防护，false 表示跳过）
+ */
+const shouldInjectHost = (ps: LocalStoragePolicies, topHost: string, frameHost?: string): boolean => {
+  if (ps.isBlacklistMode) {
+    if (!existParentDomain(ps.blacklist, topHost)) return false;
+    if (frameHost && frameHost !== topHost && !existParentDomain(ps.blacklist, frameHost)) return false;
+    return true;
+  } else {
+    if (existParentDomain(ps.whitelist, topHost)) return false;
+    if (frameHost && frameHost !== topHost && existParentDomain(ps.whitelist, frameHost)) return false;
+    return true;
+  }
+}
+
+/**
+ * 生成注入 Worker 专用的脱敏配置：
+ * 移除全局/浏览器原始种子、UI 语言、出口 IP 缓存、订阅地址与本机字体屏蔽列表（blocklist），
+ * 防止页面或 Worker 脚本反向提取用户真实环境信息
+ */
+const sanitizeWorkerConfig = (conf: LocalStorageConfig) => {
+  const safeAction: Record<string, any> = nullObject()
+  safeAction.fonts = {
+    enable: conf.action.fonts.enable,
+    allowlist: conf.action.fonts.allowlist,
+    blocklist: [],
+  }
+  safeAction.cloudflare = conf.action.cloudflare
+
+  const safeConf: Record<string, any> = nullObject()
+  safeConf.enable = conf.enable
+  safeConf.seed = nullObject()
+  safeConf.fp = conf.fp
+  safeConf.action = safeAction
+  return safeConf
+}
+
 // @ts-ignore
 const args = _args;
 
@@ -38,12 +75,7 @@ const args = _args;
 (() => {
   const storage: LocalStorage | undefined = args.storage;
 
-  let logLevel = storage?.config?.prefs?.logLevel as LogLevelString | undefined;
-
-  if (!logLevel) {
-    logger.warn("get logLevel from storage failed");
-    logLevel = "INFO";
-  }
+  const logLevel = (storage?.config?.prefs?.logLevel ?? args.options?.logLevel ?? "NONE") as LogLevelString;
   logManager.setLevel(logLevel);
 
   logger.debug("coreInject args", args);
@@ -51,16 +83,7 @@ const args = _args;
   if (typeof window !== "undefined") {
     // @ts-ignore
     if (!args.fun && typeof coreInject === 'function') args.fun = coreInject;
-    if (!window || !storage) return;
-
-    /* 页面脚本运行前完成：注入 Worker 所需的源码与配置、通信标识 */
-    if (typeof args.fun === 'function') {
-      args.funSrc = fnToString(args.fun);
-      args.funName = args.fun.name;
-    }
-    args.confJson = stringify(storage.config);
-    initChannel(storage.channel, `${storage.config.seed.browser}:${storage.config.seed.global}`);
-    const winKey = channelWinKey()!;
+    if (!window || !storage || !storage.config?.enable) return;
 
     /**
      * Cloudflare 验证兼容：验证组件（Turnstile / Challenge）会检测环境是否被篡改。
@@ -73,28 +96,45 @@ const args = _args;
       return;
     }
 
+    /* 顶层窗口命中白名单（或黑名单模式下未命中）时，整个标签页完全不介入，不在 window 上留下任何 symbol 或监听器 */
+    if (window.top === window && !shouldInjectHost(storage.policies, location.hostname)) {
+      return;
+    }
+
+    /* 页面脚本运行前完成：注入 Worker 所需的源码与脱敏配置、通信标识 */
+    if (typeof args.fun === 'function') {
+      args.funSrc = fnToString(args.fun);
+      args.funName = args.fun.name;
+    }
+    args.confJson = stringify(sanitizeWorkerConfig(storage.config));
+    args.logLevel = logLevel;
+
+    initChannel(storage.channel, `${storage.config.seed.browser}:${storage.config.seed.global}`);
+    const winKey = channelWinKey()!;
+
     const hook = (win: Window & typeof globalThis, data: WindowStorage | undefined) => {
       if (!data) return;
-
-      const ps = storage.policies;
-      if (ps.isBlacklistMode) {
-        if (!existParentDomain(ps.blacklist, data.host)) return;
-        if (win.location.hostname !== data.host && !existParentDomain(ps.blacklist, win.location.hostname)) return;
-      } else {
-        if (existParentDomain(ps.whitelist, data.host)) return;
-        if (win.location.hostname !== data.host && existParentDomain(ps.whitelist, win.location.hostname)) return;
-      }
+      if (!shouldInjectHost(storage.policies, data.host, win.location.hostname)) return;
 
       try {
-        FingerprintContext.hookWindow(win, {
+        const ctx = FingerprintContext.hookWindow(win, {
           info: data,
           conf: storage.config,
           args,
+          myProxy: data.myProxy,
+          symbol: data.symbol,
         });
+        if (ctx && !data.myProxy) {
+          data.myProxy = ctx.myProxy
+          data.symbol = ctx.symbol
+        }
       } catch (_) { }
     }
 
     const browser = getBrowser(navigator.userAgent);
+    const initialWorkerBlob: 'allow' | 'deny' | undefined = (
+      args.workerBlob === 'allow' || args.workerBlob === 'deny' ? args.workerBlob : undefined
+    )
 
     if (window.top === window) {
       /* 页面标识可公开，页面种子由密钥与标识派生 */
@@ -105,6 +145,7 @@ const args = _args;
         seed: derivePageSeed(loadId),
         hooked: false,
         browser,
+        workerBlob: initialWorkerBlob,
       }
       try {
         defineProperty(window, winKey, {
@@ -139,26 +180,39 @@ const args = _args;
     }
 
     try {
-      /* 同源 */
+      /* 同源子框架：共享顶层窗口的种子与代理注册表 */
       const top: any = window.top ?? window
-      const data = top[winKey]
+      const data = top[winKey] as WindowStorage | undefined
       hook(window, data)
     } catch (_) {
+      /* 跨源子框架：接收内容脚本转交的当前子框架 CSP */
+      let subWorkerBlob: 'allow' | 'deny' | undefined = undefined
+      let subData: WindowStorage | undefined = undefined
+      onContentEvent(':csp', (detail) => {
+        if (detail === 'allow' || detail === 'deny') {
+          subWorkerBlob = detail
+          if (subData) subData.workerBlob = detail
+        }
+      })
+
       /*
-       * 跨源：能经 location.ancestorOrigins 同步得知顶层源时（Chrome）立即注入，iframe 自己的脚本运行前即受保护；
+       * 能经 location.ancestorOrigins 同步得知顶层源时（Chrome）立即注入，iframe 自己的脚本运行前即受保护；
        * 页面种子无法同步取得，改由密钥与顶层源派生（同一会话、同一顶层站点内稳定）
        */
       const topOrigin = topOriginOf(location.ancestorOrigins)
       const topHost = topOrigin && hostOfOrigin(topOrigin)
       if (topHost) {
+        if (!shouldInjectHost(storage.policies, topHost, location.hostname)) return;
         const loadId = 'origin:' + topOrigin
-        hook(window, {
+        subData = {
           host: topHost,
           loadId,
           seed: derivePageSeed(loadId),
           hooked: false,
           browser,
-        })
+          workerBlob: subWorkerBlob,
+        }
+        hook(window, subData)
         return;
       }
 
@@ -170,13 +224,15 @@ const args = _args;
         const type = parts[0], host = parts[1], loadId = parts[2], tag = parts[3];
         if (type !== 'run' || !loadId || tag !== sign('run|' + host + '|' + loadId)) return;
         done = true
-        hook(window, {
+        subData = {
           host,
           loadId,
           seed: derivePageSeed(loadId),
           hooked: false,
           browser,
-        })
+          workerBlob: subWorkerBlob,
+        }
+        hook(window, subData)
       })
       postToWindow(window.top ?? window, 'get')
     }
@@ -184,6 +240,34 @@ const args = _args;
   else if (typeof self !== "undefined") {
     const options = args.options;
     if (options) {
+      /*
+       * 专用 Worker 启动时立即吊销自身包装用的临时 blob URL（此时脚本已被引擎加载完毕），
+       * 使页面与 Worker 内部都无法通过 fetch 读取注入源码与种子；随后 WorkerLocation 会被还原为原地址
+       */
+      if (options.selfRevoke && typeof self.URL?.revokeObjectURL === 'function') {
+        try {
+          const revoke = self.URL.revokeObjectURL
+          const href = self.location?.href
+          if (typeof href === 'string' && strSlice(href, 0, 5) === 'blob:') {
+            apply(revoke, self.URL, [href])
+          }
+          if (typeof options.revokeUrl === 'string') {
+            apply(revoke, self.URL, [options.revokeUrl])
+          }
+        } catch (_) { }
+      }
+      /* 将源码传递下去，支持 Worker 内嵌套创建的子 Worker 继续注入 */
+      // @ts-ignore
+      if (typeof coreInject === 'function') {
+        options.args = {
+          // @ts-ignore
+          funSrc: fnToString(coreInject),
+          // @ts-ignore
+          funName: coreInject.name,
+          confJson: stringify(options.conf),
+          logLevel: options.logLevel,
+        }
+      }
       FingerprintContext.hookWorker(self, options)
     }
   }

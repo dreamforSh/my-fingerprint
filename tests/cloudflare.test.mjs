@@ -8,6 +8,7 @@ import {
   isCloudflareChallengeContext,
   isCloudflareScriptUrl,
   isCloudflareCaller,
+  setCloudflareEnabled,
 } from '../src/core/cloudflare.ts'
 
 test('isCloudflareChallengeHost matches the Turnstile / challenge host', () => {
@@ -143,6 +144,13 @@ test('isCloudflareCaller recognizes a direct call from a Cloudflare script', () 
   )
   // 由 Cloudflare 脚本直接调用
   assert.equal(run(isCloudflareCaller), true)
+  // 关闭 Cloudflare 兼容开关后不再豁免
+  setCloudflareEnabled(false)
+  try {
+    assert.equal(run(isCloudflareCaller), false)
+  } finally {
+    setCloudflareEnabled(true)
+  }
   // Cloudflare 脚本回调页面代码，再由页面代码调用：不算
   assert.equal(run(() => isCloudflareCaller()), false)
 })

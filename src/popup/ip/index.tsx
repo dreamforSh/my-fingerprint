@@ -1,6 +1,6 @@
 import { useShallow } from "zustand/shallow"
 import { useStorageStore } from "../stores/storage"
-import { App, Button, Spin, Switch, Tooltip, Typography } from "antd"
+import { App, Button, InputNumber, Spin, Switch, Tooltip, Typography } from "antd"
 import {
   CheckCircleOutlined,
   EnvironmentOutlined,
@@ -163,23 +163,30 @@ export const IpModulePanel = ({ }: {}) => {
       type: 'ip.refresh',
     })
     setCurrentInfo(info)
-    setTimeout(() => {
-      reloadConfig();
-    }, 1000)
+    await reloadConfig()
   }, [])
 
   const changeEnable = async (checked: boolean) => {
     if (!action) return;
     action.enable = checked;
+    if (!checked) setCurrentInfo(undefined)
     await saveConfigAsync();
-    await reIpInfo();
+    await reloadConfig();
   }
 
   const changeOption = async (key: 'enableLanguages' | 'enableTimezone', checked: boolean) => {
     if (!action || action[key] === checked) return;
     action[key] = checked
     await saveConfigAsync();
-    await reIpInfo();
+    await reloadConfig();
+  }
+
+  const changeInterval = async (val: number | null) => {
+    if (!action) return;
+    const next = Math.max(1, Math.floor(val ?? 5))
+    if (action.intervalMin === next) return;
+    action.intervalMin = next
+    await saveConfigAsync();
   }
 
   return config && action ? <div key={String(!!config)} className="h-full overflow-y-auto no-scrollbar flex flex-col gap-3 pb-1">
@@ -215,6 +222,20 @@ export const IpModulePanel = ({ }: {}) => {
           disabled={!action.enable}
           checked={action.enableTimezone}
           onChange={(checked) => changeOption('enableTimezone', checked)}
+        />
+      </ConfigItemX>
+      <ConfigItemX
+        label={t('item.title.ip-module.interval')}
+      >
+        <InputNumber
+          size="small"
+          className="w-20"
+          min={1}
+          max={1440}
+          precision={0}
+          disabled={!action.enable}
+          value={action.intervalMin ?? 5}
+          onChange={changeInterval}
         />
       </ConfigItemX>
     </PanelSection>

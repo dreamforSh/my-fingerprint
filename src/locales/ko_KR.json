@@ -220,7 +220,8 @@
       "ip-module": {
         "enable": "활성화",
         "enable-languages": "언어 자동 구성",
-        "enable-timezone": "시간대 자동 구성"
+        "enable-timezone": "시간대 자동 구성",
+        "interval": "새로고침 간격 (분)"
       },
       "canvasCjk": "중국어 환경 탐지 차단",
       "speech": "음성 합성 목록",

@@ -2,13 +2,16 @@
   "config": {
     "fp": {
       "navigator": {
-        "hardwareConcurrency": {
+        "clientHints": {
           "type": 0
         },
         "languages": {
           "type": 0
         },
-        "uaVersion": {
+        "hardwareConcurrency": {
+          "type": 0
+        },
+        "deviceMemory": {
           "type": 0
         }
       },
@@ -18,31 +21,46 @@
         }
       },
       "other": {
-        "audio": {
+        "timezone": {
           "type": 0
         },
         "canvas": {
           "type": 2
         },
-        "domRect": {
+        "canvasCjk": {
           "type": 0
         },
-        "font": {
-          "type": 0
-        },
-        "timezone": {
+        "audio": {
           "type": 0
         },
         "webgl": {
           "type": 2
         },
-        "webgpu": {
-          "type": 0
-        },
         "webrtc": {
           "type": 0
         },
+        "dnsPrefetch": {
+          "type": 0
+        },
+        "font": {
+          "type": 0
+        },
+        "webgpu": {
+          "type": 0
+        },
+        "domRect": {
+          "type": 0
+        },
+        "emoji": {
+          "type": 0
+        },
         "serviceWorker": {
+          "type": 0
+        },
+        "speech": {
+          "type": 0
+        },
+        "battery": {
           "type": 0
         }
       },
@@ -53,6 +71,11 @@
         "size": {
           "type": 0
         }
+      }
+    },
+    "action": {
+      "fonts": {
+        "enable": false
       }
     }
   }

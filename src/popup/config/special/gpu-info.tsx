@@ -37,14 +37,13 @@ const GPUInfoConfigItem = ({ }: {}) => {
   const gpuInfo = useMemo(getCurrentGpuInfo, [])
 
   useEffect(() => {
-    if (!isOpen || localPreset.length != 0) return;
     fetchGPUInfo()
       .then((data) => {
         setLocalPreset(data)
       }).catch((e) => {
         console.warn(e)
       })
-  }, [isOpen])
+  }, [])
 
   const options = useMemo(() => {
     return [
@@ -92,22 +91,34 @@ const GPUInfoConfigItem = ({ }: {}) => {
     <HookModeCustom>
       <Form.Item label={t('item.label.glVendor')}>
         <Input
+          placeholder={gpuInfo.vendor}
           value={modeValue.vendor ?? gpuInfo.vendor}
           onChange={({ target }) => setValue({
             ...modeValue,
             key: undefined,
-            vendor: target.value || gpuInfo.vendor
+            vendor: target.value
           })}
+          onBlur={() => {
+            if (!modeValue.vendor && gpuInfo.vendor) {
+              setValue({ ...modeValue, key: undefined, vendor: gpuInfo.vendor })
+            }
+          }}
         />
       </Form.Item>
       <Form.Item label={t('item.label.glRenderer')}>
         <Input
+          placeholder={gpuInfo.renderer}
           value={modeValue.renderer ?? gpuInfo.renderer}
           onChange={({ target }) => setValue({
             ...modeValue,
             key: undefined,
-            renderer: target.value || gpuInfo.renderer
+            renderer: target.value
           })}
+          onBlur={() => {
+            if (!modeValue.renderer && gpuInfo.renderer) {
+              setValue({ ...modeValue, key: undefined, renderer: gpuInfo.renderer })
+            }
+          }}
         />
       </Form.Item>
     </HookModeCustom>

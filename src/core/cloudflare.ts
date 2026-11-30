@@ -161,6 +161,14 @@ let siteIsEval: Function | undefined
 let ownFile: string | null | undefined
 let pageOrigin: string | undefined
 let callerCheckReady = false
+let cloudflareEnabled = true
+
+/**
+ * 同步 Cloudflare 兼容开关状态（关闭时跳过全部验证脚本豁免与栈回溯）
+ */
+export const setCloudflareEnabled = (enabled: boolean) => {
+  cloudflareEnabled = enabled
+}
 
 const collectSites = (_: unknown, sites: CallSite[]) => sites
 
@@ -248,7 +256,7 @@ initCallerCheck()
  * - eval / new Function 生成的代码一律视为页面代码
  */
 export const isCloudflareCaller = (): boolean => {
-  if (!callerCheckReady) return false
+  if (!cloudflareEnabled || !callerCheckReady) return false
   try {
     const sites = captureSites()
     if (!sites) return false

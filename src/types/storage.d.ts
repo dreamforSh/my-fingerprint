@@ -85,7 +85,7 @@ type HookFingerprint = {
     clientHints: DefaultHookMode | ValueHookMode<ClientHintsInfo>
     languages: DefaultHookMode | RandomHookMode | ValueHookMode<string[]>
     hardwareConcurrency: DefaultHookMode | RandomHookMode | ValueHookMode<number>
-    deviceMemory: DefaultHookMode | ValueHookMode<number>
+    deviceMemory: DefaultHookMode | RandomHookMode | ValueHookMode<number>
   }
   screen: {
     size: DefaultHookMode | RandomHookMode | ValueHookMode<ScreenSize>
@@ -121,4 +121,9 @@ type WindowStorage = {
   hooked: boolean
   browser?: BrowserType
   workerBlob?: 'allow' | 'deny'  // 页面 CSP 是否允许把 URL Worker 换成 blob Worker，未知时不替换
+  myProxy?: WeakSet<object>  // 同源框架共享的代理注册表
+  symbol?: {
+    raw: symbol
+    winKey?: symbol
+  }
 }

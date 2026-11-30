@@ -1,11 +1,11 @@
 import { genRandomSeed } from "@/utils/base";
-import { debounce, sharedAsync } from "@/utils/timer";
+import { sharedAsync } from "@/utils/timer";
 import { reRequestHeader } from "./request";
 import { HookType } from '@/types/enum'
 import { hasUserScripts, reRegisterScript } from "./script";
 import { logManager } from "@/utils/log";
 import { setDnsPrefetchPolicy, setWebRTCPolicy } from "./privacy";
-import { domainMergeDedup } from "@/utils/url";
+import { domainDedup, domainMergeDedup } from "@/utils/url";
 import { reIpInfoAlarm } from "./ip-info";
 import { reActionIcon } from "./icon";
 
@@ -97,7 +97,7 @@ export const genDefaultLocalStorage = (): LocalStorage => {
         fastInject: hasUserScripts() ? true : false,
         ipInfo: {
           enable: false,
-          intervalMin: 1,
+          intervalMin: 5,
           enableTimezone: true,
           enableLanguages: true,
         },
@@ -221,12 +221,17 @@ export const initLocalStorage = sharedAsync(async () => {
     nonce: randNonce(),
   }
 
-  chrome.storage.local.set(_storage).then(() => {
-    reRegisterScript()
-    reRequestHeader()
-    /* 订阅同样只在会话开始时拉取，避免每次唤醒都覆盖用户的修改 */
-    if (isSessionStart) applySubscribeStorage()
-  })
+  /* Service Worker 从空闲回收中唤醒且版本未变时，仅恢复内存上下文，避免每次唤醒重复写盘、重注册脚本或冲掉会话规则 */
+  if (!isSessionStart && _curr.version === _default.version && _curr.channel?.id && _curr.channel?.secret && rem.length === 0) {
+    reActionIcon(_storage.config.enable)
+    return mContent;
+  }
+
+  await chrome.storage.local.set(_storage)
+  reRegisterScript()
+  reRequestHeader()
+  /* 订阅同样只在会话开始时拉取，避免每次唤醒都覆盖用户的修改 */
+  if (isSessionStart) applySubscribeStorage()
 
   reActionIcon(_storage.config.enable)
 
@@ -247,10 +252,18 @@ export const applySubscribeStorage = async () => {
 
   /* 拉取内容 */
   const data = await fetch(url)
-    .then(data => data.json() as DeepPartial<LocalStorage>)
+    .then(res => {
+      if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`)
+      return res.json() as Promise<DeepPartial<LocalStorage>>
+    })
     .catch(e => console.warn('Pull config failed: ' + e))
 
-  if (!data) return false;
+  if (!data || typeof data !== 'object') return false;
+
+  /* 订阅拉取时不让远端模板覆盖用户当前填写的订阅地址 */
+  if (data.config && typeof data.config === 'object') {
+    delete data.config.subscribe
+  }
 
   /* 加载配置 */
   await importContext(data)
@@ -268,13 +281,19 @@ export const getLocalStorage = async () => {
   }
 }
 
+let saveQueue: Promise<void> = Promise.resolve()
+
 /**
- * 存储配置
+ * 串行立即落盘存储配置，避免 MV3 Service Worker 休眠或快速重开弹窗时丢失 500ms 防抖内的修改
  */
-export const saveContextToLocalStorage = debounce(() => {
-  if (!mContent) return;
-  chrome.storage.local.set(mContent.storage)
-}, 500)
+export const saveContextToLocalStorage = () => {
+  const task = saveQueue.then(async () => {
+    if (!mContent) return;
+    await chrome.storage.local.set(mContent.storage)
+  })
+  saveQueue = task.catch(() => { })
+  return task
+}
 
 /**
  * 修改配置
@@ -283,7 +302,7 @@ export const updateContext = async (v: DeepPartial<LocalStorage>) => {
   const ctx = await getLocalStorage()
   const storage = ctx.storage
 
-  const prev = { ...storage }
+  const prev: LocalStorage = JSON.parse(JSON.stringify(storage))
 
   await onBeforeUpdateContext(ctx, v);
 
@@ -292,9 +311,17 @@ export const updateContext = async (v: DeepPartial<LocalStorage>) => {
   }
 
   if (v.policies) {
+    const nextWhitelist = v.policies.whitelist != null
+      ? domainDedup(v.policies.whitelist as string[])
+      : storage.policies.whitelist
+    const nextBlacklist = v.policies.blacklist != null
+      ? domainDedup(v.policies.blacklist as string[])
+      : storage.policies.blacklist
     storage.policies = {
       ...storage.policies,
       ...v.policies,
+      whitelist: nextWhitelist,
+      blacklist: nextBlacklist,
     }
   }
 
@@ -302,7 +329,7 @@ export const updateContext = async (v: DeepPartial<LocalStorage>) => {
     storage.profiles = v.profiles as any
   }
 
-  onUpdateContext(ctx, prev, storage)
+  await onUpdateContext(ctx, prev, storage)
 
   return {
     prev, next: storage,
@@ -367,8 +394,7 @@ export const importContext = async (data: DeepPartial<LocalStorage>) => {
   }
 
   if (isUpdate) {
-    const { prev, next } = await updateContext(conf)
-    onUpdateContext(ctx, prev, next)
+    await updateContext(conf)
   }
 
   return storage;
@@ -426,8 +452,8 @@ const onBeforeUpdateContext = async ({ storage }: LocalStorageContext, obj: Deep
 /**
  * 更新配置
  */
-const onUpdateContext = (_: LocalStorageContext, prev?: DeepPartial<LocalStorage>, next?: DeepPartial<LocalStorage>) => {
-  saveContextToLocalStorage()
+const onUpdateContext = async (_: LocalStorageContext, prev?: DeepPartial<LocalStorage>, next?: DeepPartial<LocalStorage>) => {
+  await saveContextToLocalStorage()
   reRegisterScript()
   reRequestHeader()
   reIpInfoAlarm(prev, next)

@@ -7,6 +7,7 @@ import {
   maskCjk,
   isCjkFontFamily,
   hasCjkFontFamily,
+  parseFont,
   stripCjkFontFamilies,
   isCjkLocalVoice,
 } from '../src/core/cjk.ts'
@@ -48,6 +49,10 @@ test('hasCjkFontFamily parses font shorthand families only', () => {
   assert.equal(hasCjkFontFamily('bold 10px Arial, serif'), false)
   assert.equal(hasCjkFontFamily('caption'), false)
   assert.equal(hasCjkFontFamily('garbage'), false)
+  assert.deepEqual(parseFont('italic 12pt/1.5 "Segoe UI", Arial'), {
+    prefix: 'italic 12pt/1.5 ',
+    families: ['"Segoe UI"', 'Arial'],
+  })
 })
 
 test('stripCjkFontFamilies keeps style prefix and non-CJK families', () => {

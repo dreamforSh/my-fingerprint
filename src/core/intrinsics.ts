@@ -41,6 +41,7 @@ export const NativeSet = Set
 export const NativeWeakMap = WeakMap
 export const NativeWeakSet = WeakSet
 export const NativeError = Error
+export const nativeSetTimeout = typeof setTimeout === 'function' ? setTimeout : undefined
 export const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor
 export const defineProperty = Object.defineProperty
 export const getPrototypeOf = Object.getPrototypeOf
@@ -100,6 +101,7 @@ export const mapDelete = uncurryThis(Map.prototype.delete) as <K, V>(map: Map<K,
 export const regExec = uncurryThis(RegExp.prototype.exec) as (re: RegExp, s: string) => RegExpExecArray | null
 export const weakMapGet = uncurryThis(WeakMap.prototype.get) as <V>(map: WeakMap<object, V>, k: any) => V | undefined
 export const weakMapSet = uncurryThis(WeakMap.prototype.set) as <V>(map: WeakMap<object, V>, k: object, v: V) => void
+export const strValueOf = uncurryThis(String.prototype.valueOf) as (s: unknown) => string
 export const strIndexOf = uncurryThis(String.prototype.indexOf) as (s: string, search: string, from?: number) => number
 export const strLastIndexOf = uncurryThis(String.prototype.lastIndexOf) as (s: string, search: string, from?: number) => number
 export const strSlice = uncurryThis(String.prototype.slice) as (s: string, start?: number, end?: number) => string

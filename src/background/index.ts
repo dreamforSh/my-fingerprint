@@ -1,13 +1,13 @@
 import { getLocalStorage, importContext, initLocalStorage, updateContext } from "./storage";
 import { removeBadge, setBadgeContent, setBadgeWhitelist } from "./badge";
-import { hasUserScripts, injectScript, reRegisterScript } from './script';
+import { ensureFastInject, hasUserScripts, injectScript, reRegisterScript } from './script';
 import { existParentDomain, tryUrl } from "@/utils/base";
 import { reRequestHeader } from "./request";
 import { logManager } from '@/utils/log';
 import { removeBrowsingData } from "./browsing-data";
 import { reIpInfo, reIpInfoAlarm } from "./ip-info";
 import { checkDnsLeak } from "./dns-leak";
-import { getCsp, watchCsp } from "./csp";
+import { getCsp, getCspSync, watchCsp } from "./csp";
 
 watchCsp()
 
@@ -21,12 +21,17 @@ let newVersion: string | undefined
 const getNewVersion = async () => {
   if (newVersion) {
     return newVersion
-  } else {
-    const data = await fetch('https://api.github.com/repos/dreamforSh/my-fingerprint/releases/latest').then(data => data.json())
+  }
+  const res = await fetch('https://api.github.com/repos/dreamforSh/my-fingerprint/releases/latest')
+  if (!res.ok) {
+    throw new Error(res.statusText || `HTTP ${res.status}`)
+  }
+  const data = await res.json()
+  if (typeof data?.tag_name === 'string' && data.tag_name) {
     newVersion = data.tag_name
     logger.info('getNewVersion fetched version:', newVersion)
-    return newVersion
   }
+  return newVersion
 }
 
 /**
@@ -135,6 +140,9 @@ chrome.runtime.onMessage.addListener(((msg, sender, sendResponse) => {
     case 'ip.refresh': {
       reIpInfo().then((v) => {
         sendResponse<'ip.refresh'>(v)
+      }).catch((e) => {
+        logger.warn('ip.refresh failed:', e)
+        sendResponse<'ip.refresh'>(undefined)
       })
       return true
     }
@@ -149,12 +157,15 @@ chrome.runtime.onMessage.addListener(((msg, sender, sendResponse) => {
     }
     case 'csp.get': {
       const tabId = sender.tab?.id
-      if (tabId == null || sender.frameId !== 0 || !sender.url) {
-        sendResponse<'csp.get'>({ known: false, restrictive: true })
-        return false
-      }
-      getCsp(tabId, sender.url).then((v) => {
-        sendResponse<'csp.get'>(v)
+      const frameId = sender.frameId ?? 0
+      Promise.all([
+        getLocalStorage().catch(() => undefined),
+        (tabId != null && sender.url) ? getCsp(tabId, frameId, sender.url) : Promise.resolve({ known: false, restrictive: true }),
+      ]).then(([ctx, csp]) => {
+        sendResponse<'csp.get'>({
+          ...csp,
+          channelId: ctx?.storage?.channel?.id,
+        })
       })
       return true
     }
@@ -172,16 +183,18 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     logger.debug('injectScript with storage:', storage)
 
     // 兼容模式注入，内部判断是否需要注入
-    injectScript(tabId, storage)
+    injectScript(tabId, storage, tab.url)
 
     const hostname = (tab.url ? tryUrl(tab.url) : undefined)?.hostname
 
     // 进入或离开名单内的站点时，更新请求头的标签页列表
     reRequestHeader({ id: tabId, hostname })
 
-    if (hostname && !storage.policies.isBlacklistMode && existParentDomain(storage.policies.whitelist, hostname)) {
+    if (hostname && storage.config.enable && !storage.policies.isBlacklistMode && existParentDomain(storage.policies.whitelist, hostname)) {
       logger.debug('in whitelist mode', hostname);
       setBadgeWhitelist(tabId)
+    } else {
+      removeBadge(tabId)
     }
   }
 });
@@ -194,7 +207,31 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   removeBadge(tabId)
 })
 
-// chrome.webNavigation.onCommitted.addListener((details) => {})
+/**
+ * 导航提交时立即注入子框架（兼容模式）或主动推送当前框架 CSP（快速注入模式，消除冷启动拉取延迟）
+ */
+chrome.webNavigation.onCommitted.addListener(async (details) => {
+  if (details.tabId < 0) return;
+  const { storage } = await getLocalStorage()
+  if (!storage.config.enable) return;
+
+  if (!ensureFastInject(storage)) {
+    injectScript(details.tabId, storage, details.url, details.frameId)
+    return;
+  }
+
+  const channelId = storage.channel?.id
+  const workerBlob = getCspSync(details.tabId, details.frameId, details.url)
+  if (channelId && workerBlob) {
+    chrome.tabs.sendMessage(details.tabId, {
+      type: 'csp.push',
+      channelId,
+      workerBlob,
+    } as TabMessage.ParamByType<'csp.push'>, {
+      frameId: details.frameId,
+    }).catch(() => { })
+  }
+})
 
 /**
  * 监听权限添加

@@ -1,15 +1,16 @@
 import { tryUrl } from "@/utils/base"
 import { sendToBackground } from "@/utils/message"
-import { Button, Popconfirm, message } from "antd"
+import { App, Button, Popconfirm } from "antd"
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { requestPermission } from "@/utils/browser"
+import { checkPermission, requestPermission } from "@/utils/browser"
 import { getCurrentTab } from "@/utils/tabs"
 
 type SiteCleanupScope = Extract<BackgroundMessage.ParamByType<'site.cleanup'>['scope'], string>
 
 export const SiteCleanupView = () => {
   const [t] = useTranslation()
+  const { message } = App.useApp()
   const [url, setUrl] = useState<URL>()
   const [isPending, setIsPending] = useState(false)
   const [isInvalid, setIsInvalid] = useState(false)
@@ -28,7 +29,10 @@ export const SiteCleanupView = () => {
   const handleCleanup = async (scope: SiteCleanupScope) => {
     if (!url) return;
 
-    await requestPermission('browsingData')
+    if (await checkPermission('browsingData') === 'off') {
+      const granted = await requestPermission('browsingData')
+      if (!granted) return;
+    }
 
     setIsPending(true)
     const result = await sendToBackground({
@@ -51,8 +55,8 @@ export const SiteCleanupView = () => {
   }
 
   return <div className="relative">
-    {isInvalid && <div className="absolute inset-0 bg-white/30 backdrop-blur-md flex items-center justify-center z-10">
-      <span className="text-gray-800 font-semibold">{t('tip.site-cleanup.current-unavailable')}</span>
+    {isInvalid && <div className="absolute inset-0 bg-[--ant-color-bg-container]/75 backdrop-blur-sm flex items-center justify-center z-10">
+      <span className="text-[--ant-color-text-secondary] font-semibold">{t('tip.site-cleanup.current-unavailable')}</span>
     </div>}
 
     <div className="p-3 flex justify-center items-center gap-2 *:grow">

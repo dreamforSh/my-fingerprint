@@ -15,8 +15,9 @@ export const FpNoticePanel = function ({ notice }: FpNoticePanelProps) {
 
   const totalCount = (prefix: string) => {
     let count = 0;
+    const dotPrefix = prefix + '.'
     for (const key in notice) {
-      if (key.startsWith(prefix)) {
+      if (key === prefix || key.startsWith(dotPrefix)) {
         count += notice[key]
       }
     }
@@ -24,14 +25,19 @@ export const FpNoticePanel = function ({ notice }: FpNoticePanelProps) {
   }
 
   useEffect(() => {
-    if (!notice) return;
-    
+    if (!notice) {
+      setTreeData([])
+      return;
+    }
+
     const keys = Object.keys(notice)
-    if (keys.length === 0) return;
+    if (keys.length === 0) {
+      setTreeData([])
+      return;
+    }
 
     const rootNodes: Record<string, TreeDataNode> = {}
     const nodeMap = new Map<string, TreeDataNode>()
-    const countMap = new Map<string, number>()
 
     for (const fullPath of keys) {
       const count = notice[fullPath]
@@ -82,7 +88,6 @@ export const FpNoticePanel = function ({ notice }: FpNoticePanelProps) {
 
         // 准备下次遍历
         nodeMap.set(currKey, currNode)
-        countMap.set(currKey, (countMap.get(currKey) ?? 0) + count)
         parentKey = currKey;
         parentNode = currNode;
       }

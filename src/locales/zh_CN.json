@@ -220,7 +220,8 @@
       "ip-module": {
         "enable": "开启",
         "enable-languages": "自动配置语言",
-        "enable-timezone": "自动配置时区"
+        "enable-timezone": "自动配置时区",
+        "interval": "定时刷新间隔（分钟）"
       },
       "canvasCjk": "阻止中文探测",
       "speech": "语音合成列表",

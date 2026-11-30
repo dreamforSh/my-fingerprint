@@ -16,9 +16,51 @@ const geoCountry = (geo?: string) => {
   return (i < 0 ? geo : geo.slice(0, i)).trim()
 }
 
-const isMismatch = (country: string, geo?: string) => {
-  const other = geoCountry(geo)
-  return !!country && !!other && country !== other
+const COUNTRY_SYNONYMS: Record<string, string> = {
+  'republic of korea': 'south korea',
+  'korea, republic of': 'south korea',
+  'russian federation': 'russia',
+  'czech republic': 'czechia',
+  'viet nam': 'vietnam',
+  'turkiye': 'turkey',
+  'türkiye': 'turkey',
+  'united states of america': 'united states',
+  'usa': 'united states',
+  'uk': 'united kingdom',
+  'great britain': 'united kingdom',
+  'hong kong sar china': 'hong kong',
+  'hong kong sar': 'hong kong',
+  'macao sar china': 'macau',
+  'macao': 'macau',
+  'taiwan, province of china': 'taiwan',
+}
+
+/**
+ * 归一化不同 GeoIP 数据库的英文国名差异（如 "The Netherlands" vs "Netherlands"）
+ */
+export const normalizeCountryName = (name?: string): string => {
+  if (!name) return ''
+  let s = name.trim().toLowerCase().replace(/^the\s+/, '')
+  if (COUNTRY_SYNONYMS[s]) s = COUNTRY_SYNONYMS[s]
+  return s
+}
+
+const regionNameOf = (countryCode?: string): string => {
+  if (!countryCode || countryCode.length !== 2) return ''
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'region' }).of(countryCode.toUpperCase()) ?? ''
+  } catch (_) {
+    return ''
+  }
+}
+
+export const isCountryMismatch = (country: string, countryCode?: string, geo?: string) => {
+  const other = normalizeCountryName(geoCountry(geo))
+  if (!other) return false
+  const expectedA = normalizeCountryName(country)
+  const expectedB = normalizeCountryName(regionNameOf(countryCode))
+  if (!expectedA && !expectedB) return false
+  return other !== expectedA && (!expectedB || other !== expectedB)
 }
 
 /**
@@ -39,15 +81,16 @@ export const checkDnsLeak = sharedAsync(async (): Promise<DnsLeakResult> => {
   }
 
   const country = ipData.country ?? ''
+  const countryCode = ipData.countryCode
   const resolvers = new Map<string, DnsLeakResult['resolvers'][number]>()
   let ecs: DnsLeakResult['ecs']
 
   for (const { dns, edns } of probes) {
     if (dns && !resolvers.has(dns.ip)) {
-      resolvers.set(dns.ip, { ip: dns.ip, geo: dns.geo, leak: isMismatch(country, dns.geo) })
+      resolvers.set(dns.ip, { ip: dns.ip, geo: dns.geo, leak: isCountryMismatch(country, countryCode, dns.geo) })
     }
     if (edns?.ip && !ecs) {
-      ecs = { ip: edns.ip, geo: edns.geo, leak: isMismatch(country, edns.geo) }
+      ecs = { ip: edns.ip, geo: edns.geo, leak: isCountryMismatch(country, countryCode, edns.geo) }
     }
   }
 

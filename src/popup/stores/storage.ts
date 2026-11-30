@@ -1,6 +1,5 @@
 import i18n from "@/locales"
 import { sendToBackground } from "@/utils/message"
-import { debounce } from "@/utils/timer"
 import { create } from "zustand"
 
 type State = {
@@ -28,7 +27,11 @@ type Actions = {
 export const useStorageStore = create<State & Actions>(((set, get) => {
 
   const loadStorage = async () => {
-    const s = await chrome.storage.local.get() as LocalStorage
+    let s = await chrome.storage.local.get() as LocalStorage
+    if (!s?.config) {
+      await sendToBackground({ type: 'config.get' }).catch(() => undefined)
+      s = await chrome.storage.local.get() as LocalStorage
+    }
     set({
       storage: s,
       config: s.config,
@@ -57,7 +60,45 @@ export const useStorageStore = create<State & Actions>(((set, get) => {
     }
   }
 
-  const _saveConfig = debounce(async () => {
+  /* 首次触发立即发送，后续 80ms 内连续输入合并尾随发送，并在弹窗隐藏/关闭时强制刷出，避免快速关窗丢失修改 */
+  const makeReliableSaver = (send: () => void, wait = 80) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let dirty = false
+
+    const flush = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (!dirty) return
+      dirty = false
+      send()
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', flush)
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flush()
+      })
+    }
+
+    return () => {
+      if (timer === undefined) {
+        send()
+        timer = setTimeout(() => {
+          timer = undefined
+          if (dirty) {
+            dirty = false
+            send()
+          }
+        }, wait)
+      } else {
+        dirty = true
+      }
+    }
+  }
+
+  const _saveConfig = makeReliableSaver(() => {
     const v = get().config;
     if (v) {
       sendToBackground({
@@ -65,9 +106,9 @@ export const useStorageStore = create<State & Actions>(((set, get) => {
         config: v,
       })
     }
-  }, 200)
+  })
 
-  const _savePolicies = debounce(async () => {
+  const _savePolicies = makeReliableSaver(() => {
     const v = get().policies;
     if (v) {
       sendToBackground({
@@ -75,7 +116,7 @@ export const useStorageStore = create<State & Actions>(((set, get) => {
         policies: v,
       })
     }
-  }, 200)
+  })
 
   const saveConfig = () => {
     _saveConfig()

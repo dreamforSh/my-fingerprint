@@ -23,11 +23,14 @@ jobs:
       - run: npm ci
       - run: npx update-browserslist-db@latest
 
-      - name: Build Chrome 
-        run: npm run build || npm run build
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build Chrome
+        run: npm run build
 
       - name: Build Firefox
-        run: npm run build:firefox || npm run build:firefox
+        run: npm run build:firefox
 
       - name: Package Chrome artifacts
         run: |

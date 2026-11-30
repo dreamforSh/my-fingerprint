@@ -58,6 +58,7 @@ const getUaData = async () => {
       "platform",
       "platformVersion",
       'formFactors',
+      "wow64",
       "uaFullVersion",
       "brands",
       "fullVersionList",
@@ -88,6 +89,7 @@ export const getCurrentClientHints = async (): Promise<ClientHintsInfo | undefin
       platform: data.platform,
       platformVersion: data.platformVersion,
       formFactors: data.formFactors,
+      wow64: data.wow64,
       uaFullVersion: data.uaFullVersion,
       versions: data.fullVersionList,
     }
@@ -107,17 +109,13 @@ const ClientHintsConfigItem = ({ }: {}) => {
 
   useEffect(() => {
     getCurrentClientHints().then(info => info && setUaInfo(info));
-  }, [])
-
-  useEffect(() => {
-    if (!isOpen || localPreset.length != 0) return;
     fetchClientHints()
       .then((data) => {
         setLocalPreset(data)
       }).catch((e) => {
         console.warn(e)
       })
-  }, [isOpen])
+  }, [])
 
   const options = useMemo(() => {
     return [
@@ -260,9 +258,15 @@ const UserAgentView = ({ defaultValues }: {
     <Input
       placeholder={raw.userAgent}
       value={data.userAgent ?? raw.userAgent}
-      onInput={({ target }: any) => {
-        data.userAgent = target.value || raw.userAgent;
+      onChange={({ target }) => {
+        data.userAgent = target.value;
         update();
+      }}
+      onBlur={() => {
+        if (!data.userAgent) {
+          data.userAgent = raw.userAgent;
+          update();
+        }
       }}
     />
 
@@ -270,9 +274,15 @@ const UserAgentView = ({ defaultValues }: {
     <Input
       placeholder={raw.appVersion}
       value={data.appVersion ?? raw.appVersion}
-      onInput={({ target }: any) => {
-        data.appVersion = target.value || raw.appVersion;
+      onChange={({ target }) => {
+        data.appVersion = target.value;
         update();
+      }}
+      onBlur={() => {
+        if (!data.appVersion) {
+          data.appVersion = raw.appVersion;
+          update();
+        }
       }}
     />
 
@@ -280,9 +290,15 @@ const UserAgentView = ({ defaultValues }: {
     <Input
       placeholder={raw.platform}
       value={data.platform ?? raw.platform}
-      onInput={({ target }: any) => {
-        data.platform = target.value || raw.platform;
+      onChange={({ target }) => {
+        data.platform = target.value;
         update();
+      }}
+      onBlur={() => {
+        if (!data.platform) {
+          data.platform = raw.platform;
+          update();
+        }
       }}
     />
   </div>
@@ -295,6 +311,23 @@ const UserAgentDataView = ({ defaultValues }: {
 
   const raw = defaultValues.uaData;
   const data = value?.uaData;
+
+  const [formFactorsText, setFormFactorsText] = useState(() => formFactorsToStr(data?.formFactors ?? raw.formFactors))
+  const [versionsText, setVersionsText] = useState(() => versionsToStr(data?.versions ?? raw.versions))
+
+  useEffect(() => {
+    const nextFf = data?.formFactors ?? raw.formFactors
+    if (formFactorsToArr(formFactorsText).join(',') !== (nextFf ?? []).join(',')) {
+      setFormFactorsText(formFactorsToStr(nextFf))
+    }
+  }, [data?.formFactors])
+
+  useEffect(() => {
+    const nextVers = data?.versions ?? raw.versions
+    if (JSON.stringify(versionsToArr(versionsText)) !== JSON.stringify(nextVers ?? [])) {
+      setVersionsText(versionsToStr(nextVers))
+    }
+  }, [data?.versions])
 
   const update = () => {
     value.key = undefined;
@@ -318,8 +351,8 @@ const UserAgentDataView = ({ defaultValues }: {
       <Input
         placeholder={raw.arch}
         value={data.arch ?? raw.arch}
-        onInput={({ target }: any) => {
-          data.arch = target.value || raw.arch;
+        onChange={({ target }) => {
+          data.arch = target.value;
           update();
         }}
       />
@@ -328,8 +361,8 @@ const UserAgentDataView = ({ defaultValues }: {
       <Input
         placeholder={raw.bitness}
         value={data.bitness ?? raw.bitness}
-        onInput={({ target }: any) => {
-          data.bitness = target.value || raw.bitness;
+        onChange={({ target }) => {
+          data.bitness = target.value;
           update();
         }}
       />
@@ -338,8 +371,8 @@ const UserAgentDataView = ({ defaultValues }: {
       <Input
         placeholder={raw.platform}
         value={data.platform ?? raw.platform}
-        onInput={({ target }: any) => {
-          data.platform = target.value || raw.platform;
+        onChange={({ target }) => {
+          data.platform = target.value;
           update();
         }}
       />
@@ -348,8 +381,8 @@ const UserAgentDataView = ({ defaultValues }: {
       <Input
         placeholder={raw.platformVersion}
         value={data.platformVersion ?? raw.platformVersion}
-        onInput={({ target }: any) => {
-          data.platformVersion = target.value || raw.platformVersion;
+        onChange={({ target }) => {
+          data.platformVersion = target.value;
           update();
         }}
       />
@@ -358,8 +391,8 @@ const UserAgentDataView = ({ defaultValues }: {
       <Input
         placeholder={raw.model}
         value={data.model ?? raw.model}
-        onInput={({ target }: any) => {
-          data.model = target.value || raw.model;
+        onChange={({ target }) => {
+          data.model = target.value;
           update();
         }}
       />
@@ -367,8 +400,9 @@ const UserAgentDataView = ({ defaultValues }: {
       <label>formFactors</label>
       <Input
         placeholder={formFactorsToStr(raw.formFactors)}
-        value={data.formFactors ? formFactorsToStr(data.formFactors) : formFactorsToStr(raw.formFactors)}
-        onInput={({ target }: any) => {
+        value={formFactorsText}
+        onChange={({ target }) => {
+          setFormFactorsText(target.value)
           data.formFactors = formFactorsToArr(target.value);
           update();
         }}
@@ -378,8 +412,8 @@ const UserAgentDataView = ({ defaultValues }: {
       <Input
         placeholder={raw.uaFullVersion}
         value={data.uaFullVersion ?? raw.uaFullVersion}
-        onInput={({ target }: any) => {
-          data.uaFullVersion = target.value || raw.uaFullVersion;
+        onChange={({ target }) => {
+          data.uaFullVersion = target.value;
           update();
         }}
       />
@@ -394,8 +428,9 @@ const UserAgentDataView = ({ defaultValues }: {
           maxRows: 3,
         }}
         placeholder={versionsToStr(raw.versions)}
-        value={data.versions ? versionsToStr(data.versions) : versionsToStr(raw.versions)}
-        onInput={({ target }: any) => {
+        value={versionsText}
+        onChange={({ target }) => {
+          setVersionsText(target.value)
           data.versions = versionsToArr(target.value);
           update();
         }}

@@ -55,9 +55,9 @@ declare namespace BackgroundMessage {
     type: 'dns.check'
     $?: DnsLeakResult
   } | {
-    /* 当前文档的 CSP 是否限制 Worker（由顶层框架的内容脚本询问） */
+    /* 当前文档的 CSP 是否限制 Worker（由框架的内容脚本询问） */
     type: 'csp.get'
-    $: { known: boolean, restrictive: boolean }
+    $: { known: boolean, restrictive: boolean, channelId?: string }
   }
 
   type ResultField = '$'
@@ -99,6 +99,10 @@ declare namespace TabMessage {
   } | {
     type: 'notice.get.fp'
     $: Record<string, number>
+  } | {
+    type: 'csp.push'
+    channelId: string
+    workerBlob: 'allow' | 'deny'
   }
 
   type ResultField = '$'
@@ -111,12 +115,12 @@ declare namespace TabMessage {
     ? Omit<EventByType<T>, ResultField>
     : never
 
-  type ResultByType<T extends Type> = ResultField extends keyof EventByType<T>
-    ? EventByType<T>[ResultField]
-    : void;
+  type ResultByType<T extends Type> = EventByType<T> extends infer E
+    ? E extends { [K in ResultField]: infer R } ? R : void
+    : never;
 
-  type Sender = <T extends Type>(tabId: number, message: ParamByType<T>)
-    => Promise<ResultByType<T>>
+  type Sender = <M extends Param<Event>>(tabId: number, message: M)
+    => Promise<ResultByType<M['type']>>
 
   type Param<T extends Event> = T extends any ? Omit<T, ResultField> : never
 

@@ -135,7 +135,7 @@ const splitFamilies = (value: string) => {
  */
 const FONT_PREFIX_RE = /^(.*?(?:^|\s)(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:px|pt|pc|em|rem|ex|ch|vw|vh|vmin|vmax|cm|mm|in|q|%)|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)(?:\s*\/\s*\S+)?\s+)(\S.*)$/i
 
-const parseFont = (font: string) => {
+export const parseFont = (font: string) => {
   const m = regExec(FONT_PREFIX_RE, font)
   if (!m) return;
   const parts = splitFamilies(m[2])

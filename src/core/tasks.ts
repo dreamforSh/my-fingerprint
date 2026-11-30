@@ -1,19 +1,24 @@
 import { HookType } from '@/types/enum';
 import { type DisownEntry, type HookTask, type FingerprintContext } from "./core";
-import { makeSeededRandom, seededRandom } from '@/utils/base';
+import { makeSeededRandom, resolveLanguagesBySeed, seededEl, seededRandom } from '@/utils/base';
 import {
   notify,
   addedNodesOf,
+  cloneNoisedCanvas,
+  contentWindowOf,
+  defaultViewOf,
   drawNoiseTo2d,
   findIframes,
-  getCanvas2d,
   markCanvasContext,
-  nodeNameOf,
   charDataGet,
   charDataSubstring,
   nodeGet,
   nodeListAt,
+  nodeTypeOf,
+  parentNodeOf,
+  pickCanvasNatives,
   rangeGet,
+  registerShadowRoot,
   attrOf,
   queryAll,
   rectGet,
@@ -30,7 +35,7 @@ import {
   randomFontNoise, randomScreenSize
 } from './utils';
 import { base64ToUint8Array } from '@/utils/array';
-import { hasCjk, hasCjkFontFamily, isCjkLocalVoice, maskCjk, stripCjkFontFamilies } from './cjk';
+import { hasCjk, hasCjkFontFamily, isCjkLocalVoice, maskCjk, parseFont, stripCjkFontFamilies } from './cjk';
 import { EMOJI_TEXT_MAX_LENGTH, isEmojiProbe } from './emoji';
 import { isCloudflareCaller } from './cloudflare';
 import { addFragColorOffset, fragmentOutputs } from './glsl';
@@ -42,7 +47,7 @@ import {
   ITERATOR, NativeMap, NativeSet, NativeWeakMap, NativeWeakSet, SET_METHODS, apply, bind, construct, defineProperty,
   floor, getOwnPropertyDescriptor, getOwnPropertyNames, getPrototypeOf, hasOwn, isArray, isBinaryData, mapDelete, mapGet, mapSet, nullObject,
   objectCreate, objectFreeze, promiseThen, reflectDeleteProperty, reflectGet, regExec, setAdd, setHas, strIndexOf, strSlice, stringify,
-  strToLowerCase, typedArrayName, uncurryThis, weakMapGet, weakMapSet, weakSetAdd, weakSetDelete, weakSetHas,
+  strToLowerCase, strValueOf, typedArrayName, uncurryThis, weakMapGet, weakMapSet, weakSetAdd, weakSetDelete, weakSetHas,
 } from './intrinsics';
 
 const numToFixed = uncurryThis(Number.prototype.toFixed) as (n: number, digits: number) => string
@@ -107,8 +112,6 @@ const stripQuotes = (s: string) => {
   while (b > a && (s[b - 1] === '"' || s[b - 1] === "'")) b--
   return strSlice(s, a, b)
 }
-
-const WORKER_FONT_RE = /^(.*?\d+px(?:\/\d+)?\s+)(.+)$/
 
 /**
  * 替换字体来源中不被允许的 local()（不区分大小写，可出现在任意位置）
@@ -259,7 +262,12 @@ const hookUserAgentData = (ctx: FingerprintContext, info: ClientHintsInfo) => {
         if (v.mobile != null) v.mobile = uaData.mobile;
         if (v.platform != null) v.platform = uaData.platform;
         if (v.platformVersion != null) v.platformVersion = uaData.platformVersion;
-        if (v.formFactors != null) v.formFactors = uaData.formFactors;
+        if (v.wow64 != null) v.wow64 = uaData.wow64 ?? false;
+        if (v.formFactors != null && isArray(uaData.formFactors)) {
+          const ff = new RealmArray()
+          for (let i = 0; i < uaData.formFactors.length; i++) ff[i] = uaData.formFactors[i]
+          v.formFactors = ff
+        }
         if (v.uaFullVersion != null) v.uaFullVersion = uaData.uaFullVersion;
         if (v.brands != null) v.brands = brandList(true);
         if (v.fullVersionList != null) v.fullVersionList = brandList(false);
@@ -272,20 +280,20 @@ const hookUserAgentData = (ctx: FingerprintContext, info: ClientHintsInfo) => {
 export const hookTasks: HookTask[] = [
   /**
    * iframe html hook
-   * 静态iframe注入
+   * 静态与异步框架注入（持续监听，覆盖所有嵌套子树与 frame / object / embed）
    */
   {
     onEnable: ({ win, hookTarget }) => {
       if (!win) return;
 
-      // 监听DOM初始化（使用该窗口自己的 MutationObserver：钩取新窗口时它尚未被页面改写）
       const observer: MutationObserver = new win.MutationObserver((mutations) => {
-        /* 按下标遍历并使用原生 getter，页面改写迭代器或 nodeName 也无法让 iframe 漏掉 */
+        /* 按下标遍历并使用原生 getter，页面改写迭代器或 nodeName 也无法让框架元素漏掉 */
         for (let i = 0; i < mutations.length; i++) {
           const nodes = addedNodesOf(mutations[i])
           for (let j = 0; j < nodes.length; j++) {
-            if (nodeNameOf(nodes[j]) === 'IFRAME') {
-              hookTarget(nodes[j])
+            const frames = findIframes(nodes[j], true)
+            for (let k = 0; k < frames.length; k++) {
+              hookTarget(frames[k])
             }
           }
         }
@@ -293,140 +301,377 @@ export const hookTasks: HookTask[] = [
       const init: MutationObserverInit = nullObject()
       init.childList = true
       init.subtree = true
-      observer.observe(win.document.documentElement, init);
-
-      const closeObserver = () => {
-        observer.disconnect()
-        win.removeEventListener('DOMContentLoaded', closeObserver, true)
-        win.removeEventListener('load', closeObserver, true)
+      if (win.document?.documentElement) {
+        observer.observe(win.document.documentElement, init);
+      } else if (win.document) {
+        observer.observe(win.document, init);
       }
-      win.addEventListener('DOMContentLoaded', closeObserver, true)
-      win.addEventListener('load', closeObserver, true)
     },
   },
 
   /**
    * iframe script hook
-   * 动态iframe注入
+   * 动态框架与新建窗口同步注入（覆盖兄弟节点插入、替换、闭合 ShadowDOM、Range.insertNode、contentWindow 访问与 window.open）
    */
   {
-    onEnable: ({ win, hookTarget, useProxy, useSetterProxy }) => {
+    onEnable: ({ win, hookTarget, useProxy, useGetterProxy, useSetterProxy }) => {
       if (!win) return;
 
-      const mem: WeakSet<object> = new NativeWeakSet()
+      const hookFrames = (fs: any[]) => {
+        for (let i = 0; i < fs.length; i++) {
+          hookTarget(fs[i])
+        }
+      }
 
-      const handler = {
-        apply(target: any, thisArg: any, args: any) {
-          const res: any = apply(target, thisArg, args);
-          /* 原生方法查找与遍历，页面改写 getElementsByTagName、WeakSet 等也无法让 iframe 漏掉 */
-          const fs = findIframes(thisArg)
-          for (let i = 0; i < fs.length; i++) {
-            const f = fs[i]
-            !weakSetHas(mem, f) && hookTarget(f) && weakSetAdd(mem, f);
+      const scanRoot = (root: any, checkDeclarativeShadow = false) => {
+        if (!root || typeof root !== 'object') return;
+        hookFrames(findIframes(root, checkDeclarativeShadow))
+      }
+
+      /* 记录 closed ShadowRoot，避免闭合 ShadowDOM 成为无钩子的干净沙箱 */
+      if (typeof win.Element?.prototype?.attachShadow === 'function') {
+        useProxy(win.Element.prototype, 'attachShadow', {
+          apply(target: any, thisArg: any, args: any) {
+            const sr = apply(target, thisArg, args)
+            registerShadowRoot(thisArg, sr)
+            return sr
           }
-          return res;
+        })
+      }
+
+      /*
+       * 纯节点插入（appendChild / append / before 等）：只扫描新插入的节点参数，不重复扫描整个父容器，
+       * 将 SPA 批量渲染的复杂度从 O(N^2 + N*M) 降为 O(N)；DocumentFragment 插入后自身会被清空，需在调用前收集其中的框架
+       */
+      const collectArgFramesBefore = (args: any[], start = 0): any[] | undefined => {
+        let pre: any[] | undefined
+        for (let i = start; i < args.length; i++) {
+          const arg = args[i]
+          if (nodeTypeOf(arg) === 11) {
+            const fs = findIframes(arg, false)
+            for (let j = 0; j < fs.length; j++) {
+              if (!pre) pre = []
+              pre[pre.length] = fs[j]
+            }
+          }
+        }
+        return pre
+      }
+
+      const scanArgNodesAfter = (args: any[], pre: any[] | undefined, start = 0) => {
+        if (pre) hookFrames(pre)
+        for (let i = start; i < args.length; i++) {
+          const arg = args[i]
+          if (nodeTypeOf(arg) === 1) scanRoot(arg, false)
+        }
+      }
+
+      const singleNodeInsertHandler = {
+        apply(target: any, thisArg: any, args: any) {
+          const first = args.length > 0 ? [args[0]] : []
+          const pre = collectArgFramesBefore(first)
+          const res: any = apply(target, thisArg, args)
+          scanArgNodesAfter(first, pre)
+          return res
+        }
+      }
+
+      const variadicNodeInsertHandler = {
+        apply(target: any, thisArg: any, args: any) {
+          const pre = collectArgFramesBefore(args)
+          const res: any = apply(target, thisArg, args)
+          scanArgNodesAfter(args, pre)
+          return res
+        }
+      }
+
+      /* HTML 解析写入（innerHTML / outerHTML / insertAdjacentHTML / setHTMLUnsafe / write）：仅在字符串含 '<' 时扫描目标容器 */
+      const hasAngleBracket = (v: unknown) => {
+        if (typeof v === 'string') return strIndexOf(v, '<') !== -1
+        return v != null
+      }
+
+      const innerHtmlHandler = {
+        apply(target: any, thisArg: any, args: any) {
+          const mayContainTag = args.length > 0 && hasAngleBracket(args[0])
+          const res: any = apply(target, thisArg, args)
+          if (mayContainTag) scanRoot(thisArg, true)
+          return res
+        }
+      }
+
+      const outerOrAdjacentHtmlHandler = (htmlArgIndex: number) => ({
+        apply(target: any, thisArg: any, args: any) {
+          const mayContainTag = args.length > htmlArgIndex && hasAngleBracket(args[htmlArgIndex])
+          const parent = mayContainTag ? parentNodeOf(thisArg) : undefined
+          const res: any = apply(target, thisArg, args)
+          if (mayContainTag) {
+            scanRoot(thisArg, true)
+            if (parent) scanRoot(parent, true)
+          }
+          return res
+        }
+      })
+
+      const docWriteHandler = {
+        apply(target: any, thisArg: any, args: any) {
+          let mayContainTag = false
+          for (let i = 0; i < args.length; i++) {
+            if (hasAngleBracket(args[i])) {
+              mayContainTag = true
+              break
+            }
+          }
+          const res: any = apply(target, thisArg, args)
+          if (mayContainTag) scanRoot(thisArg, true)
+          return res
         }
       }
 
       useProxy(win.Node.prototype, [
         'appendChild', 'insertBefore', 'replaceChild'
-      ], handler);
+      ], singleNodeInsertHandler);
       useProxy(win.Element.prototype, [
-        'append', 'prepend', 'replaceChildren', 'insertAdjacentElement', 'insertAdjacentHTML',
-        'before', 'after', 'replaceWith', 'setHTMLUnsafe',
-      ], handler);
-      /* document.write 写入的 iframe：写入后立即注入，页面紧接着读取也是伪装值 */
-      useProxy(win.Document.prototype, [
-        'append', 'prepend', 'replaceChildren', 'write', 'writeln',
-      ], handler);
-      useProxy(win.ShadowRoot.prototype, [
-        'append', 'prepend', 'replaceChildren', 'setHTMLUnsafe',
-      ], handler);
+        'append', 'prepend', 'replaceChildren', 'before', 'after', 'replaceWith',
+      ], variadicNodeInsertHandler);
+      useProxy(win.Element.prototype, 'insertAdjacentElement', {
+        apply(target: any, thisArg: any, args: any) {
+          const res = apply(target, thisArg, args)
+          if (args.length > 1 && nodeTypeOf(args[1]) === 1) scanRoot(args[1], false)
+          return res
+        }
+      });
+      useProxy(win.Element.prototype, 'insertAdjacentHTML', outerOrAdjacentHtmlHandler(1));
+      useProxy(win.Element.prototype, ['setHTMLUnsafe' as any], innerHtmlHandler);
 
-      useSetterProxy(win.Element.prototype, ['innerHTML', 'outerHTML'], handler);
-      useSetterProxy(win.ShadowRoot.prototype, ['innerHTML'], handler);
+      /* document.write 写入的框架：写入后立即注入，页面紧接着读取也是伪装值 */
+      useProxy(win.Document.prototype, [
+        'append', 'prepend', 'replaceChildren',
+      ], variadicNodeInsertHandler);
+      useProxy(win.Document.prototype, [
+        'write', 'writeln',
+      ], docWriteHandler);
+
+      if (win.ShadowRoot) {
+        useProxy(win.ShadowRoot.prototype, [
+          'append', 'prepend', 'replaceChildren',
+        ], variadicNodeInsertHandler);
+        useProxy(win.ShadowRoot.prototype, ['setHTMLUnsafe' as any], innerHtmlHandler);
+        useSetterProxy(win.ShadowRoot.prototype, ['innerHTML'], innerHtmlHandler);
+      }
+
+      useSetterProxy(win.Element.prototype, 'innerHTML', innerHtmlHandler);
+      useSetterProxy(win.Element.prototype, 'outerHTML', outerOrAdjacentHtmlHandler(0));
+
+      if (typeof win.Range?.prototype?.insertNode === 'function') {
+        useProxy(win.Range.prototype, 'insertNode', singleNodeInsertHandler)
+      }
+
+      /* 访问层兜底：无论框架以何种方式进入文档，读取 contentWindow / contentDocument / getSVGDocument 时同步完成注入 */
+      const frameCtors = [win.HTMLIFrameElement, win.HTMLFrameElement, win.HTMLObjectElement]
+      for (let i = 0; i < frameCtors.length; i++) {
+        const proto = frameCtors[i]?.prototype as any
+        if (!proto) continue;
+        useGetterProxy(proto, 'contentWindow', (_, getter) => ({
+          apply(target: any, thisArg: any, args: any) {
+            const cw = apply(getter, thisArg, args)
+            if (cw) hookTarget(cw)
+            return cw
+          }
+        }))
+        useGetterProxy(proto, 'contentDocument', (_, getter) => ({
+          apply(target: any, thisArg: any, args: any) {
+            const doc = apply(getter, thisArg, args)
+            const cw = doc ? defaultViewOf(doc) : contentWindowOf(thisArg)
+            if (cw) hookTarget(cw)
+            return doc
+          }
+        }))
+      }
+
+      const svgDocCtors = [win.HTMLIFrameElement, win.HTMLObjectElement, (win as any).HTMLEmbedElement]
+      for (let i = 0; i < svgDocCtors.length; i++) {
+        const proto = svgDocCtors[i]?.prototype
+        if (!proto?.getSVGDocument) continue;
+        useProxy(proto, 'getSVGDocument', {
+          apply(target: any, thisArg: any, args: any) {
+            const doc = apply(target, thisArg, args)
+            const cw = doc && defaultViewOf(doc)
+            if (cw) hookTarget(cw)
+            return doc
+          }
+        })
+      }
+
+      if (typeof win.open === 'function') {
+        useProxy(win, 'open', {
+          apply(target: any, thisArg: any, args: any) {
+            const opened: Window | null = apply(target, thisArg, args)
+            if (opened) hookTarget(opened)
+            return opened
+          }
+        })
+      }
     }
   },
 
   /**
-   * Worker
+   * Worker（同时覆盖 Window 与嵌套 Worker 作用域）
    */
   {
-    onEnable: ({ win, conf, info, useProxy, makeScript }) => {
-      if (!win) return;
+    onEnable: ({ gthis, win, conf, info, useProxy, makeScript }) => {
+      if (!gthis.URL || !gthis.Blob) return;
 
       /*
-       * 注入脚本包含配置与种子：拼接 Blob 时使用此刻取得的原生构造函数与方法，
+       * 注入脚本包含脱敏配置与种子：拼接 Blob 时使用此刻取得的原生构造函数与方法，
        * 页面之后替换 Blob、URL.createObjectURL、String.prototype 等也拿不到脚本内容
        */
-      const NativeBlob = win.Blob
-      const NativeTrustedScriptURL = win.TrustedScriptURL
-      const rawCreateObjectURL = win.URL.createObjectURL
-      const urlObject = win.URL
-      const blobMap: Map<string, Blob> = new NativeMap();
+      const NativeBlob = gthis.Blob
+      const NativeTrustedScriptURL = (gthis as any).TrustedScriptURL
+      const urlObject = gthis.URL
+      const rawCreateObjectURL = urlObject.createObjectURL
+      const rawRevokeObjectURL = urlObject.revokeObjectURL
+      if (typeof rawCreateObjectURL !== 'function') return;
 
-      useProxy(win.URL, 'createObjectURL', {
+      const blobMap: Map<string, Blob> = new NativeMap();
+      /* SharedWorker 按相同 URL 共享同一实例，同一原始 blob URL 复用同一包装地址 */
+      const sharedWrappedMap: Map<string, string> = new NativeMap();
+
+      /* Worker 脚本体积上限（32MB），避免无上限强引用页面生成的大体积音视频或下载 Blob */
+      const MAX_SCRIPT_BLOB_BYTES = 33554432
+
+      useProxy(urlObject, 'createObjectURL', {
         apply(target, thisArg: URL, args: any) {
           const blob = args[0]
           if (isBlob(blob)) {
             const url = apply(target, thisArg, args);
-            mapSet(blobMap, url, blob);
+            if (!blobSize || (apply(blobSize, blob, []) as number) <= MAX_SCRIPT_BLOB_BYTES) {
+              mapSet(blobMap, url, blob);
+            }
             return url;
           }
           return apply(target, thisArg, args)
         }
       })
 
-      useProxy(win.URL, 'revokeObjectURL', {
-        apply(target, thisArg: URL, args: any) {
-          const url = args[0]
-          mapDelete(blobMap, url)
-          return apply(target, thisArg, args)
-        }
-      })
+      if (typeof rawRevokeObjectURL === 'function') {
+        useProxy(urlObject, 'revokeObjectURL', {
+          apply(target, thisArg: URL, args: any) {
+            if (args.length > 0) {
+              const url = toDOMString(args[0])
+              args[0] = url
+              mapDelete(blobMap, url)
+              const shared = mapGet(sharedWrappedMap, url)
+              if (shared) {
+                mapDelete(sharedWrappedMap, url)
+                try {
+                  apply(rawRevokeObjectURL, urlObject, [shared])
+                } catch (_) { }
+              }
+            }
+            return apply(target, thisArg, args)
+          }
+        })
+      }
 
-      let tsURLLookup: WeakMap<TrustedScriptURL, TrustedTypePolicy>
-      if (win.TrustedTypePolicy) {
+      let tsURLLookup: WeakMap<TrustedScriptURL, TrustedTypePolicy> | undefined
+      if ((gthis as any).TrustedTypePolicy) {
         tsURLLookup = new NativeWeakMap()
-        useProxy(win.TrustedTypePolicy.prototype, 'createScriptURL', {
+        useProxy((gthis as any).TrustedTypePolicy.prototype, 'createScriptURL', {
           apply(target, thisArg: TrustedTypePolicy, args: any) {
             const res = apply(target, thisArg, args);
-            weakMapSet(tsURLLookup, res, thisArg);
+            if (res && typeof res === 'object') {
+              weakMapSet(tsURLLookup!, res as TrustedScriptURL, thisArg);
+            }
             return res;
           }
         })
       }
 
-      function createScriptUrl(url: string) {
-        if (strSlice(url, 0, 5) === 'blob:') {
-          const blobScript = mapGet(blobMap, url);
-          if (!blobScript) return url;
+      const blobOptions: BlobPropertyBag = nullObject()
+      blobOptions.type = 'application/javascript'
+      const toBlobUrl = (code: string): string => apply(rawCreateObjectURL, urlObject, [
+        construct(NativeBlob as Function, [ownIterable<BlobPart>([code]), blobOptions]),
+      ])
 
-          const injected = makeScript();
-          if (injected == null) return url;
-
-          const options: BlobPropertyBag = nullObject()
-          options.type = 'application/javascript'
-          const blob = construct(NativeBlob, [
-            ownIterable<BlobPart>(['(function(){' + injected + '})();', blobScript]), options,
-          ]);
-          return apply(rawCreateObjectURL, urlObject, [blob]) as string;
+      const readWorkerType = (options: any): { type: string, options: any } | undefined => {
+        let type = 'classic'
+        let opts = options
+        if (options != null && (typeof options === 'object' || typeof options === 'function')) {
+          const raw = options.type
+          if (raw !== undefined) type = `${raw}`
+          opts = derive(options, 'type', type)
+        } else if (options !== undefined) {
+          return undefined
         }
-        return url;
+        if (type !== 'classic' && type !== 'module') return undefined
+        return { type, options: opts }
+      }
+
+      /**
+       * 包装 blob Worker：
+       * - 原脚本作为独立脚本经 importScripts / import 加载，保留其首行的 "use strict" 指令序言与行号
+       * - 专用 Worker 启动时立即吊销外层包装 blob URL（见 index.ts），并在加载完成后吊销内部克隆 URL
+       * - baseUrl 传入原 blob URL，Worker 内 self.location 与原地址完全一致，fetch(location.href) 读到的也是纯净原脚本
+       */
+      function wrapBlobWorker(url: string, options: any, isShared: boolean): { url: string, options: any } | undefined {
+        if (strSlice(url, 0, 5) !== 'blob:') return undefined;
+        const blobScript = mapGet(blobMap, url);
+        if (!blobScript) return undefined;
+
+        const parsedOpts = readWorkerType(options)
+        if (!parsedOpts) return undefined;
+
+        if (isShared) {
+          const cached = mapGet(sharedWrappedMap, url)
+          if (cached) return { url: cached, options: parsedOpts.options }
+        }
+
+        const innerUrl: string = apply(rawCreateObjectURL, urlObject, [blobScript])
+        if (parsedOpts.type === 'module') {
+          const injected = makeScript(url, isShared ? undefined : { selfRevoke: true, revokeUrl: innerUrl })
+          if (injected == null) {
+            if (typeof rawRevokeObjectURL === 'function') {
+              try { apply(rawRevokeObjectURL, urlObject, [innerUrl]) } catch (_) { }
+            }
+            return undefined
+          }
+          const revokeSelfMod = isShared ? '' : 'var u=self.URL,r=u&&u.revokeObjectURL;if(r)try{r.call(u,import.meta.url)}catch(_){};'
+          const preludeUrl = toBlobUrl(revokeSelfMod + '(function(){' + injected + '})();')
+          const code = 'import ' + stringify(preludeUrl) + ';\nimport ' + stringify(innerUrl) + ';'
+          const wrapped = toBlobUrl(code)
+          if (isShared) mapSet(sharedWrappedMap, url, wrapped)
+          return { url: wrapped, options: parsedOpts.options }
+        }
+
+        const injected = makeScript(url, isShared ? undefined : { selfRevoke: true })
+        if (injected == null) {
+          if (typeof rawRevokeObjectURL === 'function') {
+            try { apply(rawRevokeObjectURL, urlObject, [innerUrl]) } catch (_) { }
+          }
+          return undefined
+        }
+        const revokeInner = isShared ? '' : 'if(r)try{r.call(u,' + stringify(innerUrl) + ')}catch(_){}'
+        const code = '(function(){var u=self.URL,r=u&&u.revokeObjectURL;' + injected
+          + ';try{importScripts(' + stringify(innerUrl) + ');}finally{' + revokeInner + '}})();'
+        const wrapped = toBlobUrl(code)
+        if (isShared) mapSet(sharedWrappedMap, url, wrapped)
+        return { url: wrapped, options: parsedOpts.options }
       }
 
       /*
        * URL 加载的专用 Worker 换成 blob Worker：先运行注入脚本，再加载原脚本（Worker 内修正地址，见下一个任务）
        * blob Worker 继承页面的 CSP：只有确认页面没有限制 Worker 的策略时才替换（响应头由后台读取，<meta> 在此检查），
-       * 未知时保持原样；SharedWorker 换成 blob 会失去共享语义，不替换
+       * 未知时保持原样；SharedWorker 换成 blob 会失去跨页共享语义，不替换
        */
-      const NativeURL = win.URL
+      const NativeURL = gthis.URL
       const getUrlHref = getOwnPropertyDescriptor(NativeURL.prototype, 'href')!.get!
       const getUrlOrigin = getOwnPropertyDescriptor(NativeURL.prototype, 'origin')!.get!
       const getUrlProtocol = getOwnPropertyDescriptor(NativeURL.prototype, 'protocol')!.get!
-      const getBaseURI = getOwnPropertyDescriptor(win.Node.prototype, 'baseURI')!.get!
+      const getBaseURI = win?.Node ? getOwnPropertyDescriptor(win.Node.prototype, 'baseURI')?.get : undefined
 
-      const metaRestricts = (doc: Document) => {
+      const metaRestricts = (doc?: Document) => {
+        if (!doc) return false
         const metas = queryAll(doc, 'meta[http-equiv]')
         for (let i = 0; i < metas.length; i++) {
           const equiv = attrOf(metas[i], 'http-equiv')
@@ -438,86 +683,89 @@ export const hookTasks: HookTask[] = [
       }
 
       const wrapUrlWorker = (url: string, options: any): { url: string, options: any } | undefined => {
-        if (info.workerBlob !== 'allow' || metaRestricts(win.document)) return;
+        if (info.workerBlob !== 'allow' || metaRestricts(win?.document)) return;
 
+        const baseHref = (win?.document && getBaseURI)
+          ? apply(getBaseURI, win.document, [])
+          : gthis.location?.href
         /* 只处理同源的 http(s) 脚本，其余交给原生构造函数（跨源时原生会抛错） */
         let parsed: URL
         try {
-          parsed = construct(NativeURL, [url, apply(getBaseURI, win.document, [])])
+          parsed = construct(NativeURL, [url, baseHref])
         } catch (_) {
           return
         }
         const protocol = apply(getUrlProtocol, parsed, [])
         if (protocol !== 'http:' && protocol !== 'https:') return;
-        if (apply(getUrlOrigin, parsed, []) !== win.location.origin) return;
+        if (apply(getUrlOrigin, parsed, []) !== gthis.location.origin) return;
         const abs: string = apply(getUrlHref, parsed, [])
 
-        /* 读取一次 type 并写成自有属性，原生方法不会再读取页面的 getter */
-        let type = 'classic'
-        let opts = options
-        if (options != null && (typeof options === 'object' || typeof options === 'function')) {
-          const raw = options.type
-          if (raw !== undefined) type = `${raw}`
-          opts = derive(options, 'type', type)
-        } else if (options !== undefined) {
-          return
+        const parsedOpts = readWorkerType(options)
+        if (!parsedOpts) return;
+
+        if (parsedOpts.type === 'module') {
+          /*
+           * 模块 Worker：注入脚本单独成为模块，按顺序静态导入后再导入原脚本，整个模块图同步求值完成，
+           * 页面在创建后立即发送的消息不会在原脚本设置 onmessage 之前到达；
+           * prelude 执行时经 import.meta.url 与 selfRevoke 同步吊销两个临时模块地址
+           */
+          const injected = makeScript(abs, { selfRevoke: true })
+          if (injected == null) return;
+          const preludeUrl = toBlobUrl(
+            'var u=self.URL,r=u&&u.revokeObjectURL;if(r)try{r.call(u,import.meta.url)}catch(_){};(function(){' + injected + '})();'
+          )
+          return {
+            url: toBlobUrl('import ' + stringify(preludeUrl) + ';\nimport ' + stringify(abs) + ';'),
+            options: parsedOpts.options,
+          }
         }
-        if (type !== 'classic' && type !== 'module') return;
 
-        const injected = makeScript(abs)
+        const injected = makeScript(abs, { selfRevoke: true })
         if (injected == null) return;
-
-        const blobOptions: BlobPropertyBag = nullObject()
-        blobOptions.type = 'application/javascript'
-        const toBlobUrl = (code: string): string => apply(rawCreateObjectURL, urlObject, [
-          construct(NativeBlob, [ownIterable<BlobPart>([code]), blobOptions]),
-        ])
-
         const prelude = '(function(){' + injected + '})();'
-        /*
-         * 模块 Worker：注入脚本单独成为模块，按顺序静态导入后再导入原脚本，整个模块图同步求值完成，
-         * 页面在创建后立即发送的消息不会在原脚本设置 onmessage 之前到达（动态 import 会出现这种情况）
-         */
-        const code = type === 'module' ?
-          'import ' + stringify(toBlobUrl(prelude)) + ';\nimport ' + stringify(abs) + ';' :
-          prelude + '\nimportScripts(' + stringify(abs) + ');'
-        return { url: toBlobUrl(code), options: opts }
+        return {
+          url: toBlobUrl(prelude + '\nimportScripts(' + stringify(abs) + ');'),
+          options: parsedOpts.options,
+        }
       }
 
       {
-        const makeHandler = (name: string) => ({
+        const makeHandler = (name: 'web' | 'shared') => ({
           construct(target: any, args: any, newTarget: any) {
             notify('other.worker.' + name)
             const url = args[0];
+            const isShared = name === 'shared'
 
             if (NativeTrustedScriptURL && url instanceof NativeTrustedScriptURL && tsURLLookup) {
               const ttp = weakMapGet(tsURLLookup, url);
               if (ttp) {
-                args[0] = ttp.createScriptURL(
-                  createScriptUrl('' + url)
-                );
+                const str = '' + url
+                const wrapped = wrapBlobWorker(str, args[1], isShared) ?? (!isShared ? wrapUrlWorker(str, args[1]) : undefined)
+                if (wrapped) {
+                  args[0] = ttp.createScriptURL(wrapped.url)
+                  if (args.length > 1) args[1] = wrapped.options
+                }
               }
             } else if (args.length > 0 && typeof url !== 'symbol') {
               /* 与原生一致地转为字符串（只转换一次），URL 对象等也能识别 */
               const str = '' + url
-              args[0] = createScriptUrl(str);
-              if (args[0] === str && name === 'web') {
-                const wrapped = wrapUrlWorker(str, args[1])
-                if (wrapped) {
-                  args[0] = wrapped.url
-                  if (args.length > 1) args[1] = wrapped.options
-                }
+              const wrapped = wrapBlobWorker(str, args[1], isShared) ?? (!isShared ? wrapUrlWorker(str, args[1]) : undefined)
+              if (wrapped) {
+                args[0] = wrapped.url
+                if (args.length > 1) args[1] = wrapped.options
+              } else {
+                args[0] = str
               }
             }
 
             return construct(target, args, newTarget) as Worker;
           }
         })
-        useProxy(win, 'Worker', makeHandler('web'));
-        useProxy(win, 'SharedWorker', makeHandler('shared'));
+        if (gthis.Worker) useProxy(gthis, 'Worker', makeHandler('web'));
+        if ((gthis as any).SharedWorker) useProxy(gthis as any, 'SharedWorker', makeHandler('shared'));
       }
 
-      {
+      if (win?.ServiceWorkerContainer) {
         const isDisabled = conf.fp.other.serviceWorker.type === HookType.disabled;
         const RealmPromise = win.Promise
         const promiseReject = RealmPromise.reject
@@ -526,6 +774,10 @@ export const hookTasks: HookTask[] = [
           apply(target, thisArg, args) {
             notify('other.worker.service')
             if (isDisabled) {
+              /* 先校验接收者与必选参数：非法调用时抛出与原生一致的 TypeError */
+              if (!(thisArg instanceof win.ServiceWorkerContainer) || args.length < 1) {
+                return apply(target, thisArg, args)
+              }
               return apply(promiseReject, RealmPromise, [
                 construct(RealmDOMException, ["Service workers are disabled", "SecurityError"])
               ]);
@@ -538,8 +790,9 @@ export const hookTasks: HookTask[] = [
   },
 
   /**
-   * URL Worker 被换成 blob Worker 后，修正 Worker 内的地址：
-   * location 返回原脚本地址；importScripts、fetch、XMLHttpRequest 等的相对地址以原脚本地址为基准
+   * Blob / URL Worker 被包装后，还原 Worker 内的地址：
+   * - location 返回原脚本地址（原 blob URL 或原 http(s) URL）
+   * - 原脚本为 http(s) URL 时，importScripts、fetch、XMLHttpRequest 等的相对地址以原脚本地址为基准
    */
   {
     condition: ({ worker, baseUrl }) => !!worker && !!baseUrl,
@@ -571,6 +824,9 @@ export const hookTasks: HookTask[] = [
           }
         })
       }
+
+      /* 原脚本本身就是 blob: 时，相对路径解析行为与包装后的 blob Worker 一致，无需额外改写请求接口 */
+      if (parts.protocol !== 'http:' && parts.protocol !== 'https:') return;
 
       /* 相对地址以原脚本地址为基准；无法解析时保持原样，交给原生方法报错 */
       const resolve = (input: unknown) => {
@@ -655,11 +911,27 @@ export const hookTasks: HookTask[] = [
         }
       }
 
-      /* other */
+      /* other（兼容导入配置中的随机种子模式） */
+      const RANDOM_CORES = [4, 6, 8, 12, 16] as const
+      const RANDOM_MEMORIES = [4, 8] as const
+
+      const resolveLangs = () => {
+        const m = useHookMode(fps.languages)
+        if (m.value != null) return m.value
+        if (m.seed != null) return resolveLanguagesBySeed(m.seed)
+        return undefined
+      }
+
       useGetterProxy(prototype, [
         'languages', 'hardwareConcurrency', 'deviceMemory' as keyof Navigator,
       ], (key, getter) => {
-        let value: any = useHookMode(fps[key as keyof typeof fps] as any).value
+        const m = useHookMode(fps[key as keyof typeof fps] as any)
+        let value: any = m.value
+        if (value == null && m.seed != null) {
+          if (key === 'languages') value = resolveLanguagesBySeed(m.seed)
+          else if (key === 'hardwareConcurrency') value = seededEl(RANDOM_CORES, m.seed)
+          else if (key === 'deviceMemory') value = seededEl(RANDOM_MEMORIES, m.seed)
+        }
         if (value == null) return;
         /* 与原生一致：本窗口的冻结数组，每次读取返回同一对象 */
         if (key === 'languages' && isArray(value)) {
@@ -671,7 +943,7 @@ export const hookTasks: HookTask[] = [
       })
 
       {
-        const value = useHookMode(fps.languages).value?.[0]
+        const value = resolveLangs()?.[0]
         value != null && useGetterProxy(prototype, 'language', (_, getter) => (
           valueGetterHandler(getter, value, 'weak.languages')
         ))
@@ -692,8 +964,12 @@ export const hookTasks: HookTask[] = [
       /* 钩取前读取真实尺寸 */
       const realSize = { width: ws.width, height: ws.height }
 
-      /* Screen Depth */
-      const depth = useHookMode(fps.depth).value
+      /* Screen Depth（兼容导入配置中的随机种子模式） */
+      const depthMode = useHookMode(fps.depth)
+      const depth: ScreenDepth | undefined = depthMode.value ?? (depthMode.seed != null ? seededEl([
+        { colorDepth: 24, pixelDepth: 24 },
+        { colorDepth: 30, pixelDepth: 30 },
+      ], depthMode.seed) : undefined)
       if (depth) {
         const tasks: { [key in keyof Screen]?: number } = {
           'colorDepth': depth.colorDepth ?? depth.color,
@@ -775,26 +1051,27 @@ export const hookTasks: HookTask[] = [
   },
 
   /**
-   * Canvas 2d
+   * Canvas 2d（覆盖主线程与 Worker 中的 CanvasRenderingContext2D / OffscreenCanvasRenderingContext2D）
    */
   {
     condition: ({ conf }) => conf.fp.other.canvas.type !== HookType.default,
     onEnable: (ctx) => {
-      const { win, conf, useSeed, useProxy } = ctx;
-      if (!win) return;
+      const { gthis, win, conf, useSeed, useProxy } = ctx;
+      const seed = useSeed(conf.fp.other.canvas)
+      if (seed == null) return;
 
-      /* getImageData */
-      {
-        const seed = useSeed(conf.fp.other.canvas)
-        if (seed != null) {
-          const noise = randomCanvasNoise(seed)
-          useProxy(win.CanvasRenderingContext2D.prototype, 'getImageData', {
-            apply: (target, thisArg: CanvasRenderingContext2D, args: Parameters<typeof CanvasRenderingContext2D.prototype.getImageData>) => {
-              notify('strong.canvas')
-              return drawNoiseTo2d(ctx, noise, thisArg, args);
-            }
-          })
+      const noise = randomCanvasNoise(seed)
+      const getImageDataHandler = {
+        apply: (_: any, thisArg: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, args: any) => {
+          notify('strong.canvas')
+          return drawNoiseTo2d(ctx, noise, thisArg, args);
         }
+      }
+      if (win?.CanvasRenderingContext2D) {
+        useProxy(win.CanvasRenderingContext2D.prototype, 'getImageData', getImageDataHandler)
+      }
+      if (gthis.OffscreenCanvasRenderingContext2D) {
+        useProxy(gthis.OffscreenCanvasRenderingContext2D.prototype, 'getImageData', getImageDataHandler)
       }
     },
   },
@@ -811,6 +1088,7 @@ export const hookTasks: HookTask[] = [
         const randFn = () => numToFixed(randGen(), 5);
 
         const vecOffset = `vec4(${randFn()},${randFn()},${randFn()},0)`;
+        const shaderSources: WeakMap<object, string> = new NativeWeakMap()
 
         /* 以原生 getShaderParameter 确认是片元着色器：ES 3.00 顶点着色器的 out vec4 是传给片元的变量，不能改 */
         const FRAGMENT_SHADER = 0x8B30
@@ -837,20 +1115,34 @@ export const hookTasks: HookTask[] = [
             }
             notify('strong.webgl')
 
-            /* 与原生一致地转为字符串：页面传入带 toString 的对象也会被处理 */
-            if (args.length >= 2) {
+            /* 先确认接收者与片元着色器有效后再转换字符串：非法接收者由原生方法按正确顺序抛出 Illegal invocation */
+            if (args.length >= 2 && isFragmentShader(thisArg, args[0])) {
               const source = toDOMString(args[1])
-              args[1] = source
-              if (fragmentOutputs(source).length && isFragmentShader(thisArg, args[0])) {
-                args[1] = addFragColorOffset(source, vecOffset);
-              }
+              weakMapSet(shaderSources, args[0], source)
+              args[1] = fragmentOutputs(source).length ? addFragColorOffset(source, vecOffset) : source
             }
 
             return apply(target, thisArg, args);
           }
         }
-        useProxy(gthis.WebGLRenderingContext.prototype, 'shaderSource', handler)
-        useProxy(gthis.WebGL2RenderingContext.prototype, 'shaderSource', handler)
+
+        /* getShaderSource 还原页面设置的原始着色器文本，不暴露注入的颜色偏移表达式 */
+        const getSourceHandler = {
+          apply: (target: any, thisArg: WebGLRenderingContext | WebGL2RenderingContext, args: any) => {
+            const res = apply(target, thisArg, args)
+            if (res == null || isCloudflareCaller()) return res
+            return (args.length > 0 && args[0] != null && typeof args[0] === 'object' && weakMapGet(shaderSources, args[0])) || res
+          }
+        }
+
+        if (gthis.WebGLRenderingContext) {
+          useProxy(gthis.WebGLRenderingContext.prototype, 'shaderSource', handler)
+          useProxy(gthis.WebGLRenderingContext.prototype, 'getShaderSource', getSourceHandler)
+        }
+        if (gthis.WebGL2RenderingContext) {
+          useProxy(gthis.WebGL2RenderingContext.prototype, 'shaderSource', handler)
+          useProxy(gthis.WebGL2RenderingContext.prototype, 'getShaderSource', getSourceHandler)
+        }
       }
     },
   },
@@ -863,32 +1155,73 @@ export const hookTasks: HookTask[] = [
     onEnable: ({ gthis, conf, useHookMode, useProxy, useGetterProxy }) => {
       const fps = conf.fp.normal
 
+      const VENDOR = 0x1F00
+      const RENDERER = 0x1F01
       /* WEBGL_debug_renderer_info 的常量：不经由页面可改写的 getExtension 获取 */
       const UNMASKED_VENDOR_WEBGL = 0x9245
       const UNMASKED_RENDERER_WEBGL = 0x9246
+      const isMaskedPlaceholder = (v: unknown) => v === 'WebKit' || v === 'WebKit WebGL' || v === 'Mozilla'
 
       /* Report: Parameter */
       const info = useHookMode(fps.gpuInfo).value
       if (info) {
         const handler = {
           apply: (target: any, thisArg: WebGLRenderingContext, args: any) => {
-            if (isCloudflareCaller()) {
+            if (args.length === 0) {
               return apply(target, thisArg, args);
             }
-            if (args.length > 0) args[0] = toUint32(args[0])
-            const pname = args[0]
+            const rawArg = args[0]
+            /* 仅当参数原本为数值或待转换时，先由原生调用校验接收者品牌，避免非法 this 先触发参数 valueOf；且仅命中目标枚举时才执行栈检查 */
+            if (typeof rawArg === 'number') {
+              const pname = rawArg >>> 0
+              if (pname === UNMASKED_VENDOR_WEBGL || pname === UNMASKED_RENDERER_WEBGL) {
+                if (isCloudflareCaller()) return apply(target, thisArg, args)
+                notify('weak.gpuInfo')
+                const real = apply(target, thisArg, args)
+                const value = pname === UNMASKED_VENDOR_WEBGL ? info.vendor : info.renderer
+                return value && real ? value : real
+              }
+              if (pname === VENDOR || pname === RENDERER) {
+                const real = apply(target, thisArg, args)
+                if (!real || isMaskedPlaceholder(real) || isCloudflareCaller()) return real
+                notify('weak.gpuInfo')
+                const value = pname === VENDOR ? info.vendor : info.renderer
+                return value || real
+              }
+              return apply(target, thisArg, args)
+            }
+
+            /* 非数字参数（如带 valueOf 的对象）：先校验上下文有效再只转换一次 */
+            const isContextLost = gthis.WebGLRenderingContext?.prototype.isContextLost
+              ?? gthis.WebGL2RenderingContext?.prototype.isContextLost
+            if (isContextLost) {
+              try {
+                apply(isContextLost, thisArg, [])
+              } catch (_) {
+                return apply(target, thisArg, args)
+              }
+            }
+            const pname = toUint32(rawArg)
+            args[0] = pname
             if (pname === UNMASKED_VENDOR_WEBGL || pname === UNMASKED_RENDERER_WEBGL) {
+              if (isCloudflareCaller()) return apply(target, thisArg, args)
               notify('weak.gpuInfo')
-              // 模拟调用：原生返回有效值（扩展已启用）时才替换
               const real = apply(target, thisArg, args)
               const value = pname === UNMASKED_VENDOR_WEBGL ? info.vendor : info.renderer
               return value && real ? value : real
             }
+            if (pname === VENDOR || pname === RENDERER) {
+              const real = apply(target, thisArg, args)
+              if (!real || isMaskedPlaceholder(real) || isCloudflareCaller()) return real
+              notify('weak.gpuInfo')
+              const value = pname === VENDOR ? info.vendor : info.renderer
+              return value || real
+            }
             return apply(target, thisArg, args);
           }
         }
-        useProxy(gthis.WebGLRenderingContext.prototype, 'getParameter', handler);
-        useProxy(gthis.WebGL2RenderingContext.prototype, 'getParameter', handler);
+        if (gthis.WebGLRenderingContext) useProxy(gthis.WebGLRenderingContext.prototype, 'getParameter', handler);
+        if (gthis.WebGL2RenderingContext) useProxy(gthis.WebGL2RenderingContext.prototype, 'getParameter', handler);
 
         /* WebGPU 的适配器信息与伪装的 WebGL 显卡一致（GPUAdapter.info、GPUDevice.adapterInfo 都是它的实例） */
         const infoProto = (gthis as any).GPUAdapterInfo?.prototype
@@ -908,7 +1241,7 @@ export const hookTasks: HookTask[] = [
   },
 
   /**
-   * Canvas Base
+   * Canvas Base（无损克隆导出，不污染页面原画布，保持与 getImageData 完全一致）
    */
   {
     condition: ({ conf }) => conf.fp.other.canvas.type !== HookType.default,
@@ -916,31 +1249,46 @@ export const hookTasks: HookTask[] = [
       const { gthis, win, conf, useSeed, useProxy } = ctx;
 
       const seedCanvas = useSeed(conf.fp.other.canvas);
-
       const noiseCanvas = seedCanvas == null ? null : randomCanvasNoise(seedCanvas);
 
-      const handler = {
+      const makeExportHandler = (needHtmlCanvas: boolean) => ({
         apply: (target: Function, thisArg: OffscreenCanvas | HTMLCanvasElement, args: any) => {
-          if (isCloudflareCaller()) {
+          if (!noiseCanvas || isCloudflareCaller()) {
             return apply(target, thisArg, args);
           }
-          /*
-           * 2d：空画布（宽或高为 0）无像素可处理，跳过以保持与原生一致（否则 getImageData 会抛 IndexSizeError）
-           * 尺寸与上下文使用原生方法读取，页面改写 width、getContext 也无法跳过加噪
-           */
-          const c2d = noiseCanvas ? getCanvas2d(thisArg) : undefined
-          if (noiseCanvas && c2d) {
+          const clone = cloneNoisedCanvas(noiseCanvas, thisArg, needHtmlCanvas, win?.document)
+          if (clone) {
             notify('strong.canvas');
-            drawNoiseTo2d(ctx, noiseCanvas, c2d.ctx, [0, 0, c2d.width, c2d.height]);
+            return apply(target, clone, args);
           }
           return apply(target, thisArg, args);
         }
+      })
+
+      if (gthis.OffscreenCanvas) {
+        useProxy(gthis.OffscreenCanvas.prototype, 'convertToBlob', makeExportHandler(false));
       }
 
-      useProxy(gthis.OffscreenCanvas.prototype, 'convertToBlob', handler);
+      if (win?.HTMLCanvasElement) {
+        useProxy(win.HTMLCanvasElement.prototype, ['toDataURL', 'toBlob'], makeExportHandler(true));
+      }
 
-      if (win) {
-        useProxy(win.HTMLCanvasElement.prototype, ['toDataURL', 'toBlob'], handler);
+      /* createImageBitmap(canvas) 读取 2d 画布时同样从加噪副本创建，防止绕过 toDataURL / getImageData */
+      if (typeof gthis.createImageBitmap === 'function' && noiseCanvas) {
+        useProxy(gthis, 'createImageBitmap', {
+          apply: (target: Function, thisArg: any, args: any) => {
+            if (!isCloudflareCaller() && args.length > 0 && args[0] != null && typeof args[0] === 'object') {
+              const clone = cloneNoisedCanvas(noiseCanvas, args[0], false, win?.document)
+              if (clone) {
+                notify('strong.canvas');
+                const nextArgs: any[] = []
+                for (let i = 0; i < args.length; i++) nextArgs[i] = i === 0 ? clone : args[i]
+                return apply(target, thisArg, nextArgs)
+              }
+            }
+            return apply(target, thisArg, args)
+          }
+        })
       }
 
       /*
@@ -955,7 +1303,7 @@ export const hookTasks: HookTask[] = [
         }
       }
       if (gthis.OffscreenCanvas) useProxy(gthis.OffscreenCanvas.prototype, 'getContext', contextHandler);
-      if (win) useProxy(win.HTMLCanvasElement.prototype, 'getContext', contextHandler);
+      if (win?.HTMLCanvasElement) useProxy(win.HTMLCanvasElement.prototype, 'getContext', contextHandler);
     },
   },
 
@@ -972,13 +1320,10 @@ export const hookTasks: HookTask[] = [
        */
       const textHandler = (minArgs: number) => ({
         apply(target: any, thisArg: any, args: any[]) {
-          if (isCloudflareCaller()) {
-            return apply(target, thisArg, args)
-          }
           if (args.length >= minArgs) {
             const text = toDOMString(args[0])
             args[0] = text
-            if (hasCjk(text)) {
+            if (hasCjk(text) && !isCloudflareCaller()) {
               notify('strong.canvasCjk')
               args[0] = maskCjk(text)
             }
@@ -1269,6 +1614,7 @@ export const hookTasks: HookTask[] = [
 
       const dtFormatter: Intl.DateTimeFormat = construct(_DateTimeFormat, ['en-US', options({
         timeZone: tzValue.zone ?? 'Asia/Shanghai',
+        era: 'short',
         weekday: 'short',
         month: 'short',
         day: 'numeric',
@@ -1278,6 +1624,7 @@ export const hookTasks: HookTask[] = [
         second: 'numeric',
         fractionalSecondDigits: 3,
         hour12: false,
+        hourCycle: 'h23',
         timeZoneName: 'longOffset',
       })])
 
@@ -1308,28 +1655,25 @@ export const hookTasks: HookTask[] = [
         }
         return n
       }
+      /* 公元前（BC）年份换算为 ECMAScript 带符号年份：1 BC 为 0，2 BC 为 -1 */
+      const signedYear = (p: TimeParts) => {
+        const y = toInt(p.year)
+        return p.era === 'BC' ? 1 - y : y
+      }
       const pad2 = (s?: string) => s == null ? s : s.length < 2 ? '0' + s : s
+      const padYear = (y: number) => {
+        const abs = y < 0 ? -y : y
+        let s = '' + abs
+        while (s.length < 4) s = '0' + s
+        return y < 0 ? '-' + s : s
+      }
       const stripColon = (s?: string) => {
         if (s == null) return s;
         const i = strIndexOf(s, ':')
         return i === -1 ? s : strSlice(s, 0, i) + strSlice(s, i + 1)
       }
 
-      /* 在页面指定的语言后追加自定义语言 */
-      const useCustomLocales = (locales?: Intl.LocalesArgument) => {
-        const res = new RealmArray()
-        if (locales) {
-          if (isArray(locales)) {
-            for (let i = 0; i < locales.length; i++) res[res.length] = locales[i]
-          } else {
-            res[0] = locales
-          }
-        }
-        for (let i = 0; i < tzValue.locales.length; i++) res[res.length] = tzValue.locales[i]
-        return res
-      }
-
-      /* 页面未指定时区时使用自定义时区；以页面选项为原型，其余选项照常读取 */
+      /* 页面未指定时区时使用自定义时区；不改动默认语言（由 Intl 默认语言任务统一负责，避免 DateTimeFormat 与 NumberFormat 语言失配） */
       const useCustomTimeZone = (opts: any) => {
         const res = opts !== null && (typeof opts === 'object' || typeof opts === 'function') ?
           objectCreate(opts) : new RealmObject()
@@ -1348,34 +1692,48 @@ export const hookTasks: HookTask[] = [
       useProxy(gthis.Intl, 'DateTimeFormat', {
         construct: (target, args: Parameters<typeof Intl.DateTimeFormat>, newTarget) => {
           notify('weak.timezone')
-          args[0] = useCustomLocales(args[0]);
-          args[1] = useCustomTimeZone(args[1]);
-          return construct(target, args, newTarget)
+          return construct(target, [args[0], useCustomTimeZone(args[1])], newTarget)
         },
         apply: (target, thisArg: Intl.DateTimeFormat, args: Parameters<typeof Intl.DateTimeFormat>) => {
           notify('weak.timezone')
-          args[0] = useCustomLocales(args[0]);
-          args[1] = useCustomTimeZone(args[1]);
-          return apply(target, thisArg, args)
+          return apply(target, thisArg, [args[0], useCustomTimeZone(args[1])])
         },
       })
 
       /* Date.prototype.toString 被钩取后的代理，Date() 作为函数调用时使用 */
       let dateToString: Function | undefined
 
+      /* 无副作用提取原始字符串或 String 包装对象的值 */
+      const asStringArg = (v: unknown): string | undefined => {
+        if (typeof v === 'string') return v
+        if (v != null && typeof v === 'object') {
+          try {
+            return strValueOf(v)
+          } catch (_) { }
+        }
+        return undefined
+      }
+
       /*
        * 按本地时间解析的输入：年月日等分量（两个及以上参数），或按本地时间解析的日期字符串（见 isLocalDateString）。
        * 参数只由原生构造函数转换一次，页面传入带 valueOf 的对象也只被调用一次
        */
-      const isLocalInput = (args: any[]) =>
-        args.length >= 2 || (args.length === 1 && typeof args[0] === 'string' && isLocalDateString(args[0]))
+      const isLocalInput = (args: any[]) => {
+        if (args.length >= 2) return true
+        if (args.length === 1) {
+          const s = asStringArg(args[0])
+          return s !== undefined && isLocalDateString(s)
+        }
+        return false
+      }
 
       /* Date.parse */
       useProxy(_Date, 'parse', {
         apply: (target: any, thisArg: any, args: any[]) => {
           notify('weak.timezone')
           const time: number = apply(target, thisArg, args)
-          return typeof args[0] === 'string' && isLocalDateString(args[0]) ? toCustomTime(time) : time
+          const s = args.length > 0 ? asStringArg(args[0]) : undefined
+          return s !== undefined && isLocalDateString(s) ? toCustomTime(time) : time
         }
       })
 
@@ -1400,29 +1758,34 @@ export const hookTasks: HookTask[] = [
       {
         type DateHandler = (parts: TimeParts, time: number) => any
 
-        const tasks: { [key in keyof Date]?: DateHandler } = {
+        const tasks: Record<string, DateHandler | undefined> = {
           'getTimezoneOffset': (_, time) => {
             const c = customFmt(time);
             const v = (c ? offsetToMs(c) : customOffsetMs) / 60000;
             return -(v - v % 1)
           },
-          'toString': (p) => `${p.weekday} ${p.month} ${pad2(p.day)} ${p.year} ${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)} ${stripColon(p.timeZoneName)}`,
-          'toDateString': (p) => `${p.weekday} ${p.month} ${pad2(p.day)} ${p.year}`,
+          'toString': (p: TimeParts) => `${p.weekday} ${p.month} ${pad2(p.day)} ${padYear(signedYear(p))} ${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)} ${stripColon(p.timeZoneName)}`,
+          'toDateString': (p) => `${p.weekday} ${p.month} ${pad2(p.day)} ${padYear(signedYear(p))}`,
           'toTimeString': (p) => `${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)} ${stripColon(p.timeZoneName)}`,
           'getHours': (p) => toInt(p.hour),
           'getMinutes': (p) => toInt(p.minute),
           'getSeconds': (p) => toInt(p.second),
-          'getFullYear': (p) => toInt(p.year),
+          'getFullYear': (p) => signedYear(p),
+          'getYear': (p) => signedYear(p) - 1900,
           'getDate': (p) => toInt(p.day),
           'getMonth': (p) => monthShortToNumeric[p.month ?? ''] ?? 0,
           'getDay': (p) => weekdayShortToNumeric[p.weekday ?? ''] ?? 0,
         }
 
-        useProxy(gthis.Date.prototype, [
+        const dateProto: any = gthis.Date.prototype
+        const getterKeys = [
           'getTimezoneOffset', 'toString', 'toDateString', 'toTimeString', 'getHours', 'getMinutes', 'getSeconds',
           'getFullYear', 'getDate', 'getMonth', 'getDay',
-        ],
-          (key) => {
+        ]
+        if (typeof dateProto.getYear === 'function') getterKeys[getterKeys.length] = 'getYear'
+
+        useProxy(dateProto, getterKeys,
+          (key: string) => {
             const task = tasks[key]
             return task && {
               apply: (target: any, thisArg: Date, args: Parameters<typeof Date.prototype.toString>) => {
@@ -1450,25 +1813,31 @@ export const hookTasks: HookTask[] = [
       }
 
       /* Date setter */
-      useProxy(gthis.Date.prototype,
-        ['setFullYear', 'setMonth', 'setDate', 'setHours', 'setMinutes', 'setSeconds'],
-        {
-          apply(target: any, thisArg: Date, args: any[]) {
-            notify('weak.timezone');
+      {
+        const dateProto: any = gthis.Date.prototype
+        const setterKeys = ['setFullYear', 'setMonth', 'setDate', 'setHours', 'setMinutes', 'setSeconds']
+        if (typeof dateProto.setYear === 'function') setterKeys[setterKeys.length] = 'setYear'
 
-            let time: number
-            try {
-              time = apply(dateGetTime, thisArg, [])
-            } catch (_) {
-              /* 非 Date：由原方法抛错（先于参数转换），与原生一致 */
-              return apply(target, thisArg, args)
+        useProxy(dateProto,
+          setterKeys,
+          {
+            apply(target: any, thisArg: Date, args: any[]) {
+              notify('weak.timezone');
+
+              let time: number
+              try {
+                time = apply(dateGetTime, thisArg, [])
+              } catch (_) {
+                /* 非 Date：由原方法抛错（先于参数转换），与原生一致 */
+                return apply(target, thisArg, args)
+              }
+              /* 系统时区下墙上时间与伪装时区相同的日期上修改分量（参数由原生方法转换一次），再换算回来 */
+              const localDate = construct(_Date, [toSystemTime(time)]);
+              apply(target, localDate, args);
+              return apply(dateSetTime, thisArg, [toCustomTime(apply(dateGetTime, localDate, []))]);
             }
-            /* 系统时区下墙上时间与伪装时区相同的日期上修改分量（参数由原生方法转换一次），再换算回来 */
-            const localDate = construct(_Date, [toSystemTime(time)]);
-            apply(target, localDate, args);
-            return apply(dateSetTime, thisArg, [toCustomTime(apply(dateGetTime, localDate, []))]);
-          }
-        })
+          })
+      }
 
       /* toLocaleString */
       useProxy(gthis.Date.prototype, [
@@ -1476,9 +1845,7 @@ export const hookTasks: HookTask[] = [
       ], {
         apply: (target: any, thisArg: Date, args: Parameters<typeof Date.prototype.toLocaleString>) => {
           notify('weak.timezone')
-          args[0] = useCustomLocales(args[0]);
-          args[1] = useCustomTimeZone(args[1]);
-          return apply(target, thisArg, args);
+          return apply(target, thisArg, [args[0], useCustomTimeZone(args[1])]);
         }
       })
 
@@ -1509,9 +1876,7 @@ export const hookTasks: HookTask[] = [
         Temporal.Instant && useProxy(Temporal.Instant.prototype, 'toLocaleString', {
           apply(target: any, thisArg: any, args: any[]) {
             notify('weak.timezone')
-            args[0] = useCustomLocales(args[0]);
-            args[1] = useCustomTimeZone(args[1]);
-            return apply(target, thisArg, args)
+            return apply(target, thisArg, [args[0], useCustomTimeZone(args[1])])
           }
         })
       }
@@ -1520,12 +1885,13 @@ export const hookTasks: HookTask[] = [
 
   /**
    * Intl 默认语言
-   * 伪装了 navigator.languages 时，各 Intl 服务与 toLocaleString、localeCompare 等方法的默认语言随之一致
+   * 伪装了 navigator.languages（含自定义与随机种子模式）时，各 Intl 服务与 toLocaleString、localeCompare 等方法的默认语言随之一致
    */
   {
-    condition: ({ conf: { fp: { navigator: n } } }) => n.languages.type === HookType.value && !!n.languages.value?.length,
+    condition: ({ conf: { fp: { navigator: n } }, isDefault }) => !isDefault(n.languages),
     onEnable: ({ gthis, conf, useProxy, useHookMode }) => {
-      const languages = useHookMode(conf.fp.navigator.languages).value as string[]
+      const langMode = useHookMode(conf.fp.navigator.languages)
+      const languages = langMode.value ?? (langMode.seed != null ? resolveLanguagesBySeed(langMode.seed) : undefined)
       const Intl = gthis.Intl
       if (!Intl || !languages?.length) return;
 
@@ -1701,7 +2067,9 @@ export const hookTasks: HookTask[] = [
           }
           notify('strong.fonts')
           const result = apply(getter, thisArg, []);
-          const mark = (thisArg.style?.fontFamily ?? key) + result;
+          /* 未挂载或隐藏元素原生尺寸恒为 0，加减 1 会产生不可能的负值或破坏可见性判断 */
+          if (!result) return result;
+          const mark = (thisArg.style?.fontFamily || key) + result;
           return result + randomFontNoise(seed, mark);
         }
       }))
@@ -1727,47 +2095,104 @@ export const hookTasks: HookTask[] = [
 
       /* FontFaceSet */
       if (win) {
-        /* 屏蔽名单：添加只覆盖 U+0 的空字体，同名的本地字体被遮蔽 */
+        /* 屏蔽名单：添加只覆盖 U+0 的空字体以遮蔽同名本地字体，仅隐藏扩展注入的屏蔽字体，保留页面自有 CSS @font-face 与原生品牌校验 */
         const fonts = win.document.fonts
         const RealmFontFace = win.FontFace
-        const rawAdd = win.FontFaceSet.prototype.add
-        const rawDelete = win.FontFaceSet.prototype.delete
+        const ffsProto: any = win.FontFaceSet.prototype
+        const rawAdd = ffsProto.add
+        const rawHas = ffsProto.has
+        const rawValues = ffsProto.values
+        const rawIterNext = rawValues && fonts ? getPrototypeOf(apply(rawValues, fonts, []))?.next : undefined
+
+        const blocked: WeakSet<FontFace> = new NativeWeakSet()
+        const blockedList: FontFace[] = []
         for (let i = 0; i < action.blocklist.length; i++) {
           const desc: FontFaceDescriptors = nullObject()
           desc.unicodeRange = 'U+0'
-          apply(rawAdd, fonts, [construct(RealmFontFace, [action.blocklist[i], EMPTY_WOFF2, desc])])
+          try {
+            const face = construct(RealmFontFace, [action.blocklist[i], EMPTY_WOFF2, desc])
+            weakSetAdd(blocked, face)
+            blockedList[blockedList.length] = face
+            apply(rawAdd, fonts, [face])
+          } catch (_) { }
         }
 
-        /* 页面只能看到自己添加的字体 */
-        const ffs: Set<FontFace> = new NativeSet()
-        useProxy(win.FontFaceSet.prototype, 'clear', {
-          apply() {
-            const list: FontFace[] = []
-            apply(SET_METHODS.forEach, ffs, [(f: FontFace) => { list[list.length] = f }])
-            for (let i = 0; i < list.length; i++) {
-              apply(rawDelete, fonts, [list[i]])
+        const collectVisible = (self: any): Set<FontFace> => {
+          /* 先调用原生 values() 完成接收者品牌校验（非 FontFaceSet 时抛出原生 Illegal invocation） */
+          const iter = apply(rawValues, self, [])
+          const visible: Set<FontFace> = new NativeSet()
+          if (rawIterNext) {
+            while (true) {
+              const step: any = apply(rawIterNext, iter, [])
+              if (!step || step.done) break
+              const face = step.value
+              if (!weakSetHas(blocked, face)) setAdd(visible, face)
             }
-            return apply(SET_METHODS.clear, ffs, [])
+          }
+          return visible
+        }
+
+        useProxy(win.FontFaceSet.prototype, 'clear', {
+          apply(target, thisArg, args) {
+            const res = apply(target, thisArg, args)
+            if (thisArg === fonts) {
+              for (let i = 0; i < blockedList.length; i++) {
+                try { apply(rawAdd, fonts, [blockedList[i]]) } catch (_) { }
+              }
+            }
+            return res
+          }
+        })
+        useProxy(win.FontFaceSet.prototype, 'delete', {
+          apply(target, thisArg, args) {
+            if (args.length > 0 && args[0] != null && typeof args[0] === 'object' && weakSetHas(blocked, args[0])) {
+              /* 触发原生接收者品牌校验，但不移除屏蔽字体 */
+              apply(rawHas, thisArg, args)
+              return false
+            }
+            return apply(target, thisArg, args)
+          }
+        })
+        useProxy(win.FontFaceSet.prototype, 'has', {
+          apply(target, thisArg, args) {
+            const res: boolean = apply(target, thisArg, args)
+            if (res && args.length > 0 && args[0] != null && typeof args[0] === 'object' && weakSetHas(blocked, args[0])) {
+              return false
+            }
+            return res
+          }
+        })
+        useProxy(win.FontFaceSet.prototype, 'forEach', {
+          apply(target, thisArg, args) {
+            const visible = collectVisible(thisArg)
+            const cb = args[0]
+            if (typeof cb !== 'function') {
+              return apply(SET_METHODS.forEach, visible, args)
+            }
+            const list: FontFace[] = []
+            apply(SET_METHODS.forEach, visible, [(f: FontFace) => { list[list.length] = f }])
+            for (let i = 0; i < list.length; i++) {
+              apply(cb, args[1], [list[i], list[i], thisArg])
+            }
           }
         })
         useProxy(win.FontFaceSet.prototype, [
-          'add', 'delete', 'has',
+          ITERATOR, 'entries', 'keys', 'values',
         ], (key) => ({
           apply(target, thisArg, args) {
-            const res = apply(target, thisArg, args)
-            apply(SET_METHODS[key], ffs, args)
-            return res
+            return apply(SET_METHODS[key], collectVisible(thisArg), args)
           },
         }))
-        useProxy(win.FontFaceSet.prototype, [
-          ITERATOR, 'forEach', 'entries', 'keys', 'values',
-        ], (key) => ({
-          apply(target, thisArg, args) {
-            return apply(SET_METHODS[key], ffs, args)
-          },
-        }))
-        useGetterProxy(win.FontFaceSet.prototype, 'size', () => ({
-          apply() { return apply(SET_METHODS.size, ffs, []) }
+        useGetterProxy(win.FontFaceSet.prototype, 'size', (_, getter) => ({
+          apply(target, thisArg) {
+            const total: number = apply(getter, thisArg, [])
+            if (!blockedList.length) return total
+            let hidden = 0
+            for (let i = 0; i < blockedList.length; i++) {
+              if (apply(rawHas, thisArg, [blockedList[i]])) hidden++
+            }
+            return total >= hidden ? total - hidden : 0
+          }
         }))
       }
 
@@ -1784,56 +2209,45 @@ export const hookTasks: HookTask[] = [
         })
       }
 
-      /* Canvas 2d */
+      /* Canvas 2d (Worker) */
       if (worker) {
         const fontOf: WeakMap<object, string> = new NativeWeakMap()
 
-        const parseFontString = (fontStr: string) => {
-          const match = regExec(WORKER_FONT_RE, fontStr)
-          const families: string[] = []
-          if (!match) {
-            return { prefix: "", families };
-          }
-
-          const prefix = trim(match[1]);
-          const familyPart = match[2];
-          let start = 0
-          for (let i = 0; i <= familyPart.length; i++) {
-            if (i < familyPart.length && familyPart[i] !== ',') continue;
-            families[families.length] = stripQuotes(trim(strSlice(familyPart, start, i)))
-            start = i + 1
-          }
-          return { prefix, families };
-        }
-
         const intf = worker.OffscreenCanvasRenderingContext2D
-        if (intf) {
+        const desc = intf && getOwnPropertyDescriptor(intf.prototype, 'font')
+        const rawGet = desc?.get
+        const rawSet = desc?.set
+        if (intf && rawGet && rawSet) {
           useSetterProxy(intf.prototype, 'font', (key, setter) => ({
             apply(target, thisArg: CanvasRenderingContext2D, args) {
-              notify('strong.fonts')
+              if (args.length === 0) return apply(setter, thisArg, args as any)
               const font = toDOMString(args[0])
-              if (font) {
-                const { prefix, families } = parseFontString(font);
+              /* 先由原生 setter 校验接收者品牌与 CSS font 语法；非法值与原生一致忽略，不覆盖缓存 */
+              const before = apply(rawGet, thisArg, [])
+              apply(rawSet, thisArg, [font])
+              const shown: string = apply(rawGet, thisArg, [])
+              if (shown === before && !parseFont(font)) return
+
+              notify('strong.fonts')
+              const parsed = parseFont(shown) ?? parseFont(font)
+              if (parsed) {
                 let kept = ''
-                for (let i = 0; i < families.length; i++) {
-                  if (!setHas(allowlist, strToLowerCase(families[i]))) continue;
-                  kept += (kept ? ',' : '') + '"' + families[i] + '"'
+                for (let i = 0; i < parsed.families.length; i++) {
+                  const fam = stripQuotes(parsed.families[i])
+                  if (!setHas(allowlist, strToLowerCase(fam))) continue;
+                  kept += (kept ? ', ' : '') + parsed.families[i]
                 }
-                args[0] = prefix + ' ' + (kept || '"sans-serif"');
-                weakMapSet(fontOf, thisArg, font)
+                apply(setter, thisArg, [parsed.prefix + (kept || 'sans-serif')])
+                weakMapSet(fontOf, thisArg, shown)
               }
-              return apply(setter, thisArg, [args[0]])
             }
           }))
 
           useGetterProxy(intf.prototype, 'font', (key, getter) => ({
             apply(target, thisArg: CanvasRenderingContext2D, args) {
+              const actual = apply(getter, thisArg, [])
               notify('strong.fonts')
-              const font = weakMapGet(fontOf, thisArg)
-              if (font) {
-                return font
-              }
-              return apply(getter, thisArg, [])
+              return weakMapGet(fontOf, thisArg) ?? actual
             }
           }))
         }
@@ -1842,19 +2256,17 @@ export const hookTasks: HookTask[] = [
   },
 
   /**
-   * Webgpu
+   * Webgpu（覆盖主线程与 Worker 中的 navigator.gpu）
    */
   {
     condition: ({ conf }) => conf.fp.other.webgpu.type !== HookType.default,
-    onEnable: ({ win, conf, useSeed, useProxy, useGetterProxy }) => {
-      if (!win) return;
-
+    onEnable: ({ gthis, conf, useSeed, useProxy, useGetterProxy }) => {
       const seed = useSeed(conf.fp.other.webgpu)
       if (seed == null) return;
 
-      const RealmArray = win.Array
-      const RealmObject = win.Object
-      const RealmFloat32Array = win.Float32Array
+      const RealmArray = gthis.Array
+      const RealmObject = gthis.Object
+      const RealmFloat32Array = gthis.Float32Array
 
       /* 读取序列：数组按下标，其他可迭代对象经其迭代器读取一次 */
       const toList = (v: any): any[] | undefined => {
@@ -1885,7 +2297,7 @@ export const hookTasks: HookTask[] = [
         }
 
         // @ts-ignore
-        const proto = win.GPUSupportedLimits?.prototype
+        const proto = (gthis as any).GPUSupportedLimits?.prototype
         proto && useGetterProxy(proto, ['maxBufferSize', 'maxStorageBufferBindingSize'], (key: string, getter) => ({
           apply(target: any, thisArg: any, args: any) {
             return makeNoise(apply(getter, thisArg, []), key === 'maxBufferSize' ? 0 : 1)
@@ -1935,7 +2347,7 @@ export const hookTasks: HookTask[] = [
         }
 
         // @ts-ignore
-        const proto = win.GPUCommandEncoder?.prototype
+        const proto = (gthis as any).GPUCommandEncoder?.prototype
         proto?.beginRenderPass && useProxy(proto, 'beginRenderPass', {
           apply(target: any, self: any, args: any) {
             if (isCloudflareCaller()) {
@@ -1951,15 +2363,12 @@ export const hookTasks: HookTask[] = [
       /*** GPUQueue：约 5% 的数据加噪，写入副本，不修改页面传入的数组 ***/
       {
         // @ts-ignore
-        const proto = win.GPUQueue?.prototype
+        const proto = (gthis as any).GPUQueue?.prototype
         proto?.writeBuffer && useProxy(proto, 'writeBuffer', {
           apply(target: any, self: any, args: any) {
-            if (isCloudflareCaller()) {
-              return apply(target, self, args);
-            }
-            notify('strong.webgpu')
             const data = args[2]
-            if (typedArrayName(data) === 'Float32Array') {
+            if (typedArrayName(data) === 'Float32Array' && !isCloudflareCaller()) {
+              notify('strong.webgpu')
               const copy = construct(RealmFloat32Array, [data])
               const len = typedArrayLength(copy)
               for (let i = 0; i < len; i += 20) {
@@ -2006,9 +2415,10 @@ export const hookTasks: HookTask[] = [
       const rectHandler = (inScope: (target: any) => boolean) => ({
         apply(target: () => DOMRect, thisArg: any, args: any) {
           const rect = apply(target, thisArg, args);
-          if (isCloudflareCaller()) return rect;
-          notify('strong.domRect')
-          if (rect && inScope(thisArg)) noiseWidth(rect);
+          if (rect && inScope(thisArg) && !isCloudflareCaller()) {
+            notify('strong.domRect')
+            noiseWidth(rect);
+          }
           return rect;
         }
       })
@@ -2016,10 +2426,11 @@ export const hookTasks: HookTask[] = [
       const rectListHandler = (inScope: (target: any, count: number) => boolean) => ({
         apply(target: () => DOMRectList, thisArg: any, args: any) {
           const list = apply(target, thisArg, args);
-          if (isCloudflareCaller()) return list;
-          notify('strong.domRect')
           const len = list ? rectListLength(list) : 0
-          if (len && inScope(thisArg, len)) noiseWidth(list[0]);
+          if (len && inScope(thisArg, len) && !isCloudflareCaller()) {
+            notify('strong.domRect')
+            noiseWidth(list[0]);
+          }
           return list;
         }
       })
@@ -2068,14 +2479,11 @@ export const hookTasks: HookTask[] = [
         if (!intf) continue;
         useProxy(intf.prototype, ['fillText', 'strokeText'], {
           apply(target: any, thisArg: any, args: any[]) {
-            if (isCloudflareCaller()) {
-              return apply(target, thisArg, args);
-            }
             /* 与原生一致地转换参数（只转换一次）：页面传入带 toString / valueOf 的对象也会被处理 */
             if (args.length >= 3) {
               const text = toDOMString(args[0])
               args[0] = text
-              if (isEmojiProbe(text)) {
+              if (isEmojiProbe(text) && !isCloudflareCaller()) {
                 notify('strong.emoji')
                 args[1] = +args[1] + offsetX
                 args[2] = +args[2] + offsetY
@@ -2145,7 +2553,7 @@ export const hookTasks: HookTask[] = [
         apply(target: any, thisArg: T, args: any) {
           const rect: DOMRect = apply(target, thisArg, args)
           const text = rect && textOf(thisArg)
-          if (text && inScope(thisArg)) {
+          if (text && inScope(thisArg) && !isCloudflareCaller()) {
             notify('strong.emoji')
             noiseRect(rect, text)
           }
@@ -2158,7 +2566,7 @@ export const hookTasks: HookTask[] = [
           const list: DOMRectList = apply(target, thisArg, args)
           const len = list ? rectListLength(list) : 0
           const text = len ? textOf(thisArg) : undefined
-          if (text && inScope(thisArg, len)) {
+          if (text && inScope(thisArg, len) && !isCloudflareCaller()) {
             notify('strong.emoji')
             noiseRect(list[0], text)
           }
@@ -2226,7 +2634,10 @@ export const hookTasks: HookTask[] = [
         const promiseReject = RealmPromise.reject
         const RealmDOMException = win.DOMException
         useProxy(navProto, 'getBattery', {
-          apply() {
+          apply(target, thisArg, args) {
+            if (!(thisArg instanceof win.Navigator)) {
+              return apply(target, thisArg, args)
+            }
             notify('weak.battery')
             return apply(promiseReject, RealmPromise, [construct(RealmDOMException, [
               "Failed to execute 'getBattery' on 'Navigator': Access to the feature \"battery\" is disallowed by permissions policy.",
@@ -2245,12 +2656,9 @@ export const hookTasks: HookTask[] = [
       values.chargingTime = 0
       values.dischargingTime = Infinity
       values.level = 1
-      useGetterProxy(proto, ['charging', 'chargingTime', 'dischargingTime', 'level'], (key: string) => ({
-        apply() {
-          notify('weak.battery')
-          return values[key]
-        }
-      }))
+      useGetterProxy(proto, ['charging', 'chargingTime', 'dischargingTime', 'level'], (key: string, getter) => (
+        valueGetterHandler(getter, values[key], 'weak.battery')
+      ))
     }
   },
 

@@ -221,7 +221,8 @@
       "ip-module": {
         "enable": "Enable",
         "enable-languages": "Auto Configure Languages",
-        "enable-timezone": "Auto Configure Timezone"
+        "enable-timezone": "Auto Configure Timezone",
+        "interval": "Refresh Interval (min)"
       },
       "canvasCjk": "Block Chinese Detection",
       "speech": "Speech Voices",

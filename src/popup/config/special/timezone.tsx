@@ -71,13 +71,12 @@ const TimeZoneConfigItem = ({ }: {}) => {
   }, [version])
 
   useEffect(() => {
-    if (!isOpen || localPreset.length != 0) return;
     fetchTimezones()
       .then(setLocalPreset)
       .catch((e) => {
         console.warn(e)
       })
-  }, [isOpen])
+  }, [])
 
   const options = useMemo(() => {
     return [
@@ -143,8 +142,13 @@ const TimeZoneConfigItem = ({ }: {}) => {
           onChange={({ target }) => setValue({
             ...modeValue,
             key: undefined,
-            zone: target.value || currentTz.zone
+            zone: target.value
           })}
+          onBlur={() => {
+            if (!modeValue.zone) {
+              setValue({ ...modeValue, key: undefined, zone: currentTz.zone })
+            }
+          }}
         />
         {isZoneInvalid && <p className="text-danger-500">{t('item.sub.tz.invalid-zone')}</p>}
       </Form.Item>

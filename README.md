@@ -154,7 +154,7 @@
 扩展不收集、不上传浏览数据。扩展自身发出的网络请求只有：
 
 - 检查新版本、获取在线预设：请求 GitHub（`api.github.com`、`raw.githubusercontent.com`）
-- IP 模块（开启后）：请求 `ip-api.com` 获取出口 IP 的时区与语言
+- IP 模块（开启后）：请求 `get.geojs.io`（备用 `ipwho.is`）获取出口 IP 的时区与语言；手动执行 DNS 泄漏检测时请求 `*.edns.ip-api.com`
 - 订阅（填写地址后）：请求你填写的地址
 
 ## <img src="images/icons/flask.svg" width="22" height="22" align="absmiddle" alt="" /> 测试 <a id="testing"></a>

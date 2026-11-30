@@ -1,4 +1,5 @@
 import { getLocalStorage, updateContext } from "./storage";
+import { getCspSync } from "./csp";
 import { coreInject } from "@/core/output";
 import { logManager } from '@/utils/log';
 
@@ -39,18 +40,19 @@ export const ensureFastInject = (storage: LocalStorage) => {
 /**
  * 注入脚本（兼容模式）
  */
-export const injectScript = async (tabId: number, storage: LocalStorage) => {
+export const injectScript = async (tabId: number, storage: LocalStorage, tabUrl?: string, frameId?: number) => {
   if (!storage.config.enable || ensureFastInject(storage)) return;
-  logger.debug('injectScript in compatibility mode:', tabId, storage);
+  logger.debug('injectScript in compatibility mode:', tabId, frameId, storage);
+  const workerBlob = getCspSync(tabId, frameId ?? 0, tabUrl)
+  const target: chrome.scripting.InjectionTarget = frameId != null
+    ? { tabId, frameIds: [frameId] }
+    : { tabId, allFrames: true }
   /* 注入脚本 */
   await chrome.scripting.executeScript({
-    target: {
-      tabId,
-      allFrames: true,
-    },
+    target,
     world: 'MAIN',
     injectImmediately: true,
-    args: [{ storage }],
+    args: [{ storage, workerBlob }],
     func: coreInject,
   }).catch(() => { })
 }
@@ -63,30 +65,53 @@ const getRegScriptCode = (storage: LocalStorage) => {
   return `(function(fun){fun({fun,storage:${JSON.stringify(storage)}});})(${mScriptCode});`
 }
 
-/**
- * 注册脚本（快速注入模式）
- */
-export const reRegisterScript = async () => {
+let regQueue: Promise<unknown> = Promise.resolve()
+
+const doRegisterScript = async () => {
   const { storage } = await getLocalStorage()
   if (!ensureFastInject(storage)) return;
 
   logger.debug('update injectScript in fast mode:', storage);
   if (storage.config.enable) {
-    const scripts: chrome.userScripts.RegisteredUserScript[] = [{
+    const baseScript: chrome.userScripts.RegisteredUserScript = {
       id: REG_ID,
       allFrames: true,
       runAt: 'document_start',
       world: 'MAIN',
-      matches: ["*://*/*"],
+      matches: ["<all_urls>"],
       js: [{ code: getRegScriptCode(storage) }],
-    }]
+    }
+    const withOriginFallback = [{
+      ...baseScript,
+      matchOriginAsFallback: true,
+    } as chrome.userScripts.RegisteredUserScript]
+    const fallbackScripts = [baseScript]
+
+    const applyScripts = async (scripts: chrome.userScripts.RegisteredUserScript[]) => {
+      try {
+        await chrome.userScripts.update(scripts)
+      } catch (_) {
+        await chrome.userScripts.register(scripts)
+      }
+    }
 
     try {
-      await chrome.userScripts.update(scripts)
+      await applyScripts(withOriginFallback)
     } catch (_) {
-      await chrome.userScripts.register(scripts)
+      await applyScripts(fallbackScripts).catch((e) => {
+        logger.warn('reRegisterScript failed:', e)
+      })
     }
   } else {
-    chrome.userScripts.unregister({ ids: [REG_ID] }).catch(() => { });
+    await chrome.userScripts.unregister({ ids: [REG_ID] }).catch(() => { });
   }
+}
+
+/**
+ * 注册脚本（快速注入模式，串行化以避免并发 update/register 抛出重复 ID 异常）
+ */
+export const reRegisterScript = () => {
+  const task = regQueue.then(doRegisterScript)
+  regQueue = task.catch(() => { })
+  return task
 }

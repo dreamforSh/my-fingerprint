@@ -74,6 +74,7 @@ type ClientHintsInfo = {
     platform: string
     platformVersion: string
     formFactors: string[]
+    wow64?: boolean
     uaFullVersion: string
     versions: {
       brand: string

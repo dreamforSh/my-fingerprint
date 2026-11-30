@@ -1,10 +1,9 @@
 import { hashNumberFromString, makeSeededRandom, seededRandom } from "@/utils/base";
-import { debounce } from "@/utils/timer";
 import type { FingerprintContext } from "./core";
 import { isCloudflareCaller } from "./cloudflare";
 import { emitNotice } from "./channel";
 import {
-  NativeWeakMap, NativeWeakSet, apply, floor, fround, getOwnPropertyDescriptor, getPrototypeOf, nullObject, round,
+  NativeWeakMap, NativeWeakSet, apply, construct, floor, fround, getOwnPropertyDescriptor, getPrototypeOf, nativeSetTimeout, nullObject, round,
   weakMapGet, weakMapSet, weakSetAdd, weakSetHas,
 } from "./intrinsics";
 
@@ -15,6 +14,38 @@ let fpNoticePool: Record<string, number> = nullObject()
 let iframeNoticePool: Record<string, number> = nullObject()
 
 /**
+ * 使用注入时缓存的原生 setTimeout 合并异步通知：
+ * 不调用页面可改写的全局 setTimeout / clearTimeout，避免同步属性读取时暴露扩展回调或被假定时器阻塞
+ */
+const scheduleFlush = (fn: () => void) => {
+  let pending = false
+  return () => {
+    if (pending || !nativeSetTimeout) return
+    pending = true
+    try {
+      apply(nativeSetTimeout, undefined, [() => {
+        pending = false
+        try {
+          fn()
+        } catch (_) { }
+      }, 300])
+    } catch (_) {
+      pending = false
+    }
+  }
+}
+
+const sendFpRecord = scheduleFlush(() => {
+  emitNotice('fp', fpNoticePool)
+  fpNoticePool = nullObject()
+})
+
+const sendIframeRecord = scheduleFlush(() => {
+  emitNotice('iframe', iframeNoticePool)
+  iframeNoticePool = nullObject()
+})
+
+/**
  * 记录指纹数量
  */
 export const notify = (key: string) => {
@@ -22,11 +53,6 @@ export const notify = (key: string) => {
   fpNoticePool[key] = (fpNoticePool[key] ?? 0) + 1
   sendFpRecord()
 }
-
-const sendFpRecord = debounce(() => {
-  emitNotice('fp', fpNoticePool)
-  fpNoticePool = nullObject()
-})
 
 /**
  * 记录iframe数量
@@ -36,11 +62,6 @@ export const notifyIframeOrigin = (key?: string) => {
   iframeNoticePool[key] = (iframeNoticePool[key] ?? 0) + 1
   sendIframeRecord()
 }
-
-const sendIframeRecord = debounce(() => {
-  emitNotice('iframe', iframeNoticePool)
-  iframeNoticePool = nullObject()
-})
 
 // 
 // --- random ---
@@ -149,23 +170,61 @@ export const toUint32 = (v: unknown): number => (+(v as any)) >>> 0
  */
 const protoOf = (name: string): any => (globalThis as any)[name]?.prototype
 const getterOf = (proto: any, key: string): Function | undefined => proto ? getOwnPropertyDescriptor(proto, key)?.get : undefined
+const setterOf = (proto: any, key: string): Function | undefined => proto ? getOwnPropertyDescriptor(proto, key)?.set : undefined
 
+const QSA_ELEMENT: Function | undefined = protoOf('Element')?.querySelectorAll
+const QSA_DOCUMENT: Function | undefined = protoOf('Document')?.querySelectorAll
+const QSA_FRAGMENT: Function | undefined = protoOf('DocumentFragment')?.querySelectorAll
 const QUERY_SELECTOR_ALL: Function[] = []
-for (const name of ['Element', 'Document', 'DocumentFragment']) {
-  const fn = protoOf(name)?.querySelectorAll
+for (const fn of [QSA_ELEMENT, QSA_DOCUMENT, QSA_FRAGMENT]) {
   if (fn) QUERY_SELECTOR_ALL[QUERY_SELECTOR_ALL.length] = fn
 }
 
 const CONTENT_WINDOW: Function[] = []
+const CONTENT_DOCUMENT: Function[] = []
 for (const name of ['HTMLIFrameElement', 'HTMLFrameElement', 'HTMLObjectElement']) {
-  const fn = getterOf(protoOf(name), 'contentWindow')
-  if (fn) CONTENT_WINDOW[CONTENT_WINDOW.length] = fn
+  const p = protoOf(name)
+  const cw = getterOf(p, 'contentWindow')
+  if (cw) CONTENT_WINDOW[CONTENT_WINDOW.length] = cw
+  const cd = getterOf(p, 'contentDocument')
+  if (cd) CONTENT_DOCUMENT[CONTENT_DOCUMENT.length] = cd
 }
 
+const GET_SVG_DOCUMENT: Function[] = []
+for (const name of ['HTMLIFrameElement', 'HTMLObjectElement', 'HTMLEmbedElement']) {
+  const fn = protoOf(name)?.getSVGDocument
+  if (fn) GET_SVG_DOCUMENT[GET_SVG_DOCUMENT.length] = fn
+}
+
+const getDefaultView = getterOf(protoOf('Document'), 'defaultView')
+const docCreateElement: Function | undefined = protoOf('Document')?.createElement
+const NativeOffscreenCanvas: any = typeof OffscreenCanvas === 'undefined' ? undefined : OffscreenCanvas
 const getNodeListLength = getterOf(protoOf('NodeList'), 'length')
 const nodeListItem: Function | undefined = protoOf('NodeList')?.item
 const getAddedNodes = getterOf(protoOf('MutationRecord'), 'addedNodes')
 const getNodeName = getterOf(protoOf('Node'), 'nodeName')
+const getParentNode = getterOf(protoOf('Node'), 'parentNode')
+const getShadowRoot = getterOf(protoOf('Element'), 'shadowRoot')
+const closedShadowRoots: WeakMap<object, ShadowRoot> = new NativeWeakMap()
+let hasDynamicShadowRoot = false
+
+export const registerShadowRoot = (host: unknown, root: unknown) => {
+  if (host != null && typeof host === 'object' && root != null && typeof root === 'object') {
+    hasDynamicShadowRoot = true
+    weakMapSet(closedShadowRoots, host, root as ShadowRoot)
+  }
+}
+
+const shadowRootOf = (el: any): any => {
+  if (el == null || typeof el !== 'object') return
+  const closed = weakMapGet(closedShadowRoots, el)
+  if (closed) return closed
+  if (getShadowRoot) {
+    try {
+      return apply(getShadowRoot, el, [])
+    } catch (_) { }
+  }
+}
 
 const EMPTY: any[] = []
 
@@ -311,11 +370,30 @@ const nodeListToArray = (list: any): any[] => {
   return res
 }
 
+/** 安全读取 Node.nodeType（非 Node 对象返回 0，不向外部抛出异常） */
+export const nodeTypeOf = (node: any): number => {
+  if (!NODE_GETTERS.nodeType || node == null || typeof node !== 'object') return 0
+  try {
+    return apply(NODE_GETTERS.nodeType, node, [])
+  } catch (_) {
+    return 0
+  }
+}
+
 /**
- * 按选择器查找节点（原生 querySelectorAll）
+ * 按选择器查找节点（按 nodeType 直接分派原生 querySelectorAll，避免对文本节点反复试错抛异常）
  */
 export const queryAll = (root: any, selector: string): any[] => {
-  if (root == null || typeof root !== 'object') return EMPTY
+  const nt = nodeTypeOf(root)
+  const fn = nt === 1 ? QSA_ELEMENT : nt === 9 ? QSA_DOCUMENT : nt === 11 ? QSA_FRAGMENT : undefined
+  if (fn) {
+    try {
+      return nodeListToArray(apply(fn, root, [selector]))
+    } catch (_) {
+      return EMPTY
+    }
+  }
+  if (nt !== 0) return EMPTY
   for (let i = 0; i < QUERY_SELECTOR_ALL.length; i++) {
     try {
       return nodeListToArray(apply(QUERY_SELECTOR_ALL[i], root, [selector]))
@@ -324,10 +402,44 @@ export const queryAll = (root: any, selector: string): any[] => {
   return EMPTY
 }
 
+const FRAME_SELECTOR = 'iframe,frame,object,embed'
+
+export const isFrameNode = (node: any): boolean => {
+  const name = nodeNameOf(node)
+  return name === 'IFRAME' || name === 'FRAME' || name === 'OBJECT' || name === 'EMBED'
+}
+
 /**
- * 查找节点内的 iframe
+ * 查找节点自身、子树及（开/闭）ShadowRoot 内的所有框架元素（iframe / frame / object / embed）
+ * @param checkDeclarativeShadow 是否扫描声明式 ShadowRoot（HTML 解析路径开启；纯节点插入仅在页面创建过 ShadowRoot 时扫描 '*'）
  */
-export const findIframes = (root: any): any[] => queryAll(root, 'iframe')
+export const findIframes = (root: any, checkDeclarativeShadow = false): any[] => {
+  const rootType = nodeTypeOf(root)
+  if (rootType !== 1 && rootType !== 9 && rootType !== 11) return EMPTY
+  const scanShadowTree = checkDeclarativeShadow || hasDynamicShadowRoot
+  const res: any[] = []
+  const collect = (target: any, nt: number, depth: number) => {
+    if (!target || depth > 8) return
+    if (nt === 1 && isFrameNode(target)) res[res.length] = target
+    const direct = queryAll(target, FRAME_SELECTOR)
+    for (let i = 0; i < direct.length; i++) {
+      res[res.length] = direct[i]
+    }
+    if (nt === 1) {
+      const ownSr = shadowRootOf(target)
+      if (ownSr) collect(ownSr, 11, depth + 1)
+    }
+    if (scanShadowTree) {
+      const allEls = queryAll(target, '*')
+      for (let i = 0; i < allEls.length; i++) {
+        const sr = shadowRootOf(allEls[i])
+        if (sr) collect(sr, 11, depth + 1)
+      }
+    }
+  }
+  collect(root, rootType, 0)
+  return res
+}
 
 const getAttributeFn: Function | undefined = protoOf('Element')?.getAttribute
 
@@ -335,6 +447,26 @@ const getAttributeFn: Function | undefined = protoOf('Element')?.getAttribute
  * Element.getAttribute（原生方法）
  */
 export const attrOf = (el: any, name: string): string | null => apply(getAttributeFn!, el, [name])
+
+/**
+ * Node.parentNode（原生 getter）
+ */
+export const parentNodeOf = (node: any): any => {
+  if (!getParentNode || node == null || typeof node !== 'object') return
+  try {
+    return apply(getParentNode, node, [])
+  } catch (_) { }
+}
+
+/**
+ * Document.defaultView（原生 getter）
+ */
+export const defaultViewOf = (doc: any): any => {
+  if (!getDefaultView || doc == null || typeof doc !== 'object') return
+  try {
+    return apply(getDefaultView, doc, [])
+  } catch (_) { }
+}
 
 /**
  * MutationRecord.addedNodes
@@ -352,19 +484,35 @@ export const addedNodesOf = (record: any): any[] => {
  * Node.nodeName
  */
 export const nodeNameOf = (node: any): string | undefined => {
-  if (!getNodeName) return
+  if (!getNodeName || node == null || typeof node !== 'object') return
   try {
     return apply(getNodeName, node, [])
   } catch (_) { }
 }
 
 /**
- * 框架元素的 contentWindow
+ * 框架元素的宿主窗口（兼容 iframe / frame / object / embed）
  */
 export const contentWindowOf = (node: any): any => {
+  if (node == null || typeof node !== 'object') return
   for (let i = 0; i < CONTENT_WINDOW.length; i++) {
     try {
-      return apply(CONTENT_WINDOW[i], node, [])
+      const cw = apply(CONTENT_WINDOW[i], node, [])
+      if (cw) return cw
+    } catch (_) { }
+  }
+  for (let i = 0; i < CONTENT_DOCUMENT.length; i++) {
+    try {
+      const doc = apply(CONTENT_DOCUMENT[i], node, [])
+      const cw = doc && defaultViewOf(doc)
+      if (cw) return cw
+    } catch (_) { }
+  }
+  for (let i = 0; i < GET_SVG_DOCUMENT.length; i++) {
+    try {
+      const doc = apply(GET_SVG_DOCUMENT[i], node, [])
+      const cw = doc && defaultViewOf(doc)
+      if (cw) return cw
     } catch (_) { }
   }
 }
@@ -381,8 +529,11 @@ type CanvasNatives = {
   getContext: Function
   width?: Function
   height?: Function
+  setWidth?: Function
+  setHeight?: Function
   getImageData: Function
   putImageData: Function
+  getContextAttributes?: Function
   ctxCanvas?: Function
 }
 
@@ -394,8 +545,11 @@ const canvasNativesOf = (canvas: any, ctx2d: any): CanvasNatives | undefined => 
     getContext: cp.getContext,
     width: getterOf(cp, 'width'),
     height: getterOf(cp, 'height'),
+    setWidth: setterOf(cp, 'width'),
+    setHeight: setterOf(cp, 'height'),
     getImageData: xp.getImageData,
     putImageData: xp.putImageData,
+    getContextAttributes: xp.getContextAttributes,
     ctxCanvas: getterOf(xp, 'canvas'),
   }
 }
@@ -415,7 +569,7 @@ const getImageDataHeight = getterOf(imageDataProto, 'height')!
 /**
  * 按对象类型选取原生方法：用无副作用的 getter 判断类型，类型不符时原生 getter 抛出 TypeError
  */
-const pickNatives = (self: any, key: 'width' | 'ctxCanvas'): CanvasNatives | undefined => {
+export const pickCanvasNatives = (self: any, key: 'width' | 'ctxCanvas'): CanvasNatives | undefined => {
   for (let i = 0; i < CANVAS_NATIVES.length; i++) {
     const n = CANVAS_NATIVES[i]
     const brand = n?.[key]
@@ -442,54 +596,45 @@ export const markCanvasContext = (canvas: unknown) => {
  * 读取画布尺寸并获取 2d 上下文（原生方法）
  * 画布尚无上下文（空白）或是其他类型的上下文时返回 undefined
  */
-export const getCanvas2d = (canvas: any): { width: number, height: number, ctx: any } | undefined => {
+export const getCanvas2d = (canvas: any): { width: number, height: number, ctx: any, natives: CanvasNatives } | undefined => {
   if (!weakSetHas(contextCanvases, canvas)) return;
-  const n = pickNatives(canvas, 'width')
+  const n = pickCanvasNatives(canvas, 'width')
   if (!n) return;
   const width = apply(n.width!, canvas, [])
   const height = apply(n.height!, canvas, [])
   if (!(width > 0 && height > 0)) return;
   /* 已有上下文时不会新建：已有 2d 上下文则返回它，其他类型返回 null */
   const ctx = apply(n.getContext, canvas, ['2d'])
-  return ctx ? { width, height, ctx } : undefined
+  return ctx ? { width, height, ctx, natives: n } : undefined
 }
 
 /**
- * 在2d画布绘制噪音
- * @param args getImageData 的参数（原样传给原生方法，参数校验与报错与原生一致）
+ * 对像素缓冲区副本施加微幅幂等扰动（纯函数，不修改原画布）：
+ * - 全透明像素（alpha === 0）保持不变，避免在空白透明区域产生可见杂点
+ * - 全不透明边缘像素（alpha === 255）仅对 RGB 单通道施加 ±1 扰动，保持 alpha === 255 不变：
+ *   既避免在不透明画布上产生原生物理上不可能出现的半透明像素，也彻底消除预乘 Alpha 量化失真
+ * - 半透明抗锯齿边缘像素（0 < alpha < 255）对 alpha 在 [1, 254] 区间内微调 ±1
  */
-export const drawNoiseTo2d = (
-  _: FingerprintContext,
-  noise: number[],
-  target: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  args: any[],
-) => {
-  /* 类型不符时交给原生方法抛出与原生一致的错误 */
-  const n = pickNatives(target, 'ctxCanvas') ?? (CANVAS_NATIVES[0] ?? CANVAS_NATIVES[1])!
-  const imageData = apply(n.getImageData, target, args)
-  const sw: number = apply(getImageDataWidth, imageData, [])
-  const sh: number = apply(getImageDataHeight, imageData, [])
-  /* 空区域无像素可处理，直接返回原始结果（避免后续逻辑与越界访问） */
-  if (sw <= 0 || sh <= 0) return imageData;
-  if (isCloudflareCaller()) return imageData;
-
-  let noiseIndex = 0;
+export const applyNoiseToPixels = (pixelData: U8Array, sw: number, sh: number, noise: number[]): boolean => {
+  if (sw <= 2 || sh <= 2 || noise.length === 0) return false
+  let noiseIndex = 0
   let isChanged = false
 
-  const Arr = Uint8ClampedArray;
+  const Arr = Uint8ClampedArray
   const center = new Arr(4)
   const up = new Arr(4)
   const down = new Arr(4)
   const left = new Arr(4)
   const right = new Arr(4)
 
-  const pixelData = apply(getImageDataData, imageData, [])
-
   outer: for (let row = 1; row < sh - 2; row += 2) {
     for (let col = 1; col < sw - 2; col += 2) {
       if (noise.length === noiseIndex) { break outer; }
 
-      const index = (row * sw + col) * 4;
+      const index = (row * sw + col) * 4
+      const alpha = pixelData[index + 3]
+      if (alpha === 0) continue;
+
       pixelCopy(pixelData, center, index)
 
       pixelCopy(pixelData, up, ((row - 1) * sw + col) * 4)
@@ -504,16 +649,105 @@ export const drawNoiseTo2d = (
       pixelCopy(pixelData, right, (row * sw + (col + 1)) * 4)
       if (isPixelEqual(center, right)) continue;
 
-      pixelData[index + 3] = (noise[noiseIndex++] % 256)
+      const nVal = noise[noiseIndex++]
+      const delta = (nVal & 1) ? 1 : -1
+      if (alpha === 255) {
+        const ch = nVal % 3
+        const v = pixelData[index + ch]
+        pixelData[index + ch] = v === 255 ? 254 : v === 0 ? 1 : v + delta
+      } else {
+        pixelData[index + 3] = alpha === 254 ? 253 : alpha === 1 ? 2 : alpha + delta
+      }
       isChanged = true
     }
   }
 
-  if (isChanged) {
-    apply(n.putImageData, target, [imageData, args[0], args[1]])
+  return isChanged
+}
+
+/**
+ * 读取并加噪 2d 画布像素（不回写原画布：保证多次 getImageData 结果完全幂等且不破坏页面可见渲染）
+ * @param args getImageData 的参数（原样传给原生方法，参数校验与报错与原生一致）
+ */
+export const drawNoiseTo2d = (
+  _: FingerprintContext,
+  noise: number[],
+  target: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  args: any[],
+) => {
+  /* 类型不符时交给原生方法抛出与原生一致的错误 */
+  const n = pickCanvasNatives(target, 'ctxCanvas') ?? (CANVAS_NATIVES[0] ?? CANVAS_NATIVES[1])!
+  const imageData = apply(n.getImageData, target, args)
+  const sw: number = apply(getImageDataWidth, imageData, [])
+  const sh: number = apply(getImageDataHeight, imageData, [])
+  if (sw <= 0 || sh <= 0 || isCloudflareCaller()) return imageData;
+
+  const pixelData = apply(getImageDataData, imageData, [])
+  applyNoiseToPixels(pixelData, sw, sh, noise)
+  return imageData
+}
+
+/**
+ * 生成带噪音的离屏画布副本供 toDataURL / toBlob / convertToBlob / createImageBitmap 导出：
+ * - 不修改页面原画布
+ * - 跨域污染（tainted）画布读取失败时返回 undefined，交由原方法抛出与原生完全一致的 SecurityError
+ */
+export const cloneNoisedCanvas = (
+  noise: number[],
+  canvas: any,
+  needHtmlCanvas: boolean,
+  doc?: Document,
+): any => {
+  const c2d = getCanvas2d(canvas)
+  if (!c2d) return undefined
+
+  let imageData: ImageData
+  try {
+    imageData = apply(c2d.natives.getImageData, c2d.ctx, [0, 0, c2d.width, c2d.height])
+  } catch (_) {
+    return undefined
   }
 
-  return imageData
+  const pixelData = apply(getImageDataData, imageData, [])
+  if (!applyNoiseToPixels(pixelData, c2d.width, c2d.height, noise)) return undefined
+
+  let colorSpace: string | undefined
+  if (c2d.natives.getContextAttributes) {
+    try {
+      colorSpace = apply(c2d.natives.getContextAttributes, c2d.ctx, [])?.colorSpace
+    } catch (_) { }
+  }
+  const ctxOpts: any = colorSpace ? nullObject() : undefined
+  if (ctxOpts) ctxOpts.colorSpace = colorSpace
+
+  if (needHtmlCanvas) {
+    const htmlNatives = CANVAS_NATIVES[0]
+    if (!doc || !docCreateElement || !htmlNatives?.setWidth || !htmlNatives?.setHeight) return undefined
+    try {
+      const clone = apply(docCreateElement, doc, ['canvas'])
+      apply(htmlNatives.setWidth, clone, [c2d.width])
+      apply(htmlNatives.setHeight, clone, [c2d.height])
+      const cloneCtx = apply(htmlNatives.getContext, clone, ctxOpts ? ['2d', ctxOpts] : ['2d'])
+      if (!cloneCtx) return undefined
+      apply(htmlNatives.putImageData, cloneCtx, [imageData, 0, 0])
+      return clone
+    } catch (_) {
+      return undefined
+    }
+  }
+
+  const offNatives = CANVAS_NATIVES[1]
+  if (NativeOffscreenCanvas && offNatives) {
+    try {
+      const clone = construct(NativeOffscreenCanvas, [c2d.width, c2d.height])
+      const cloneCtx = apply(offNatives.getContext, clone, ctxOpts ? ['2d', ctxOpts] : ['2d'])
+      if (!cloneCtx) return undefined
+      apply(offNatives.putImageData, cloneCtx, [imageData, 0, 0])
+      return clone
+    } catch (_) { }
+  }
+
+  return undefined
 }
 
 type Canvas2d = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
@@ -548,15 +782,14 @@ export const hookTextMetrics = (
     if (!intf) continue;
     useProxy(intf.prototype, 'measureText', {
       apply(target, thisArg: Canvas2d, args: any) {
-        if (isCloudflareCaller()) {
-          return apply(target, thisArg, args)
+        if (args.length > 0 && pickCanvasNatives(thisArg, 'ctxCanvas')) {
+          args[0] = toDOMString(args[0])
         }
-        if (args.length > 0) args[0] = toDOMString(args[0])
         const metrics: TextMetrics = apply(target, thisArg, args)
         const text = args[0]
         if (metrics && typeof text === 'string') {
           const mark = pick(text, thisArg)
-          if (mark != null) {
+          if (mark != null && !isCloudflareCaller()) {
             notify(notifyKey)
             weakMapSet(marks, metrics, mark)
           }
@@ -568,12 +801,9 @@ export const hookTextMetrics = (
 
   useGetterProxy(proto, TEXT_METRICS_KEYS, (key, getter) => ({
     apply(target, thisArg: TextMetrics, args: any) {
-      if (isCloudflareCaller()) {
-        return apply(getter, thisArg, [])
-      }
       const value = apply(getter, thisArg, [])
       const mark = weakMapGet(marks, thisArg)
-      if (mark == null || typeof value !== 'number' || value === 0) return value;
+      if (mark == null || typeof value !== 'number' || value === 0 || isCloudflareCaller()) return value;
       return value + noise(mark, key)
     }
   }))

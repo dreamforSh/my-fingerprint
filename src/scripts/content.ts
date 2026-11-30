@@ -21,13 +21,14 @@ const debounce = function <T extends (...args: any) => any>(func: T, wait?: numb
 /* 脚本内容 */
 /* ----- */
 
+const isTopWindow = window === window.top
 const fpNoticePool: Record<string, number> = {}
 const iframeNoticePool: Record<string, number> = {}
 
 /**
  * 更新badge
  */
-const snedBadgeInfo = debounce(() => {
+const sendBadgeInfo = debounce(() => {
   const keys = Object.keys(fpNoticePool)
   const isHigh = keys.some(v => v.startsWith('strong.'))
   sendToBackground({
@@ -37,23 +38,18 @@ const snedBadgeInfo = debounce(() => {
   })
 })
 
-/**
- * 核心脚本的通知
- * 事件名每次浏览器会话随机生成（见 background/storage.ts），页面不知道事件名，无法监听或伪造
- * detail 格式：`fp|{json}` 或 `iframe|{json}`
- */
-const cspQuery = sendToBackground({ type: 'csp.get' }).catch(() => undefined)
+let boundChannelId: string | undefined
+let cspDelivered = false
 
-chrome.storage.local.get('channel').then(({ channel }) => {
-  const id = (channel as StorageChannel | undefined)?.id
-  if (!id) return;
+const deliverCsp = (channelId: string, workerBlob: 'allow' | 'deny') => {
+  if (cspDelivered) return;
+  cspDelivered = true
+  window.dispatchEvent(new CustomEvent(channelId + ':csp', { detail: workerBlob }))
+}
 
-  /* 页面 CSP 是否限制 Worker：交给核心脚本，决定能否把 URL Worker 换成 blob Worker */
-  cspQuery.then((csp) => {
-    if (!csp?.known) return;
-    window.dispatchEvent(new CustomEvent(id + ':csp', { detail: csp.restrictive ? 'deny' : 'allow' }))
-  })
-
+const bindNoticeChannel = (id: string) => {
+  if (!isTopWindow || boundChannelId === id) return;
+  boundChannelId = id
   window.addEventListener(id, (ev) => {
     const detail = (ev as CustomEvent).detail
     if (typeof detail !== 'string') return;
@@ -75,14 +71,22 @@ chrome.storage.local.get('channel').then(({ channel }) => {
       const n = data[src]
       if (typeof n === 'number') pool[src] = (pool[src] ?? 0) + n
     }
-    if (kind === 'fp') snedBadgeInfo()
+    if (kind === 'fp') sendBadgeInfo()
   })
-}).catch(() => { })
+}
 
 /**
- * runtime消息处理
+ * 接收后台在 webNavigation.onCommitted 时主动推送的 CSP，使首屏同步创建的 URL Worker 更早获得许可
  */
-chrome.runtime.onMessage.addListener(((msg, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener(((msg, _sender, sendResponse) => {
+  if (msg?.type === 'csp.push') {
+    if (msg.channelId) {
+      deliverCsp(msg.channelId, msg.workerBlob)
+      bindNoticeChannel(msg.channelId)
+    }
+    return false;
+  }
+  if (!isTopWindow) return false;
   switch (msg?.type) {
     case 'notice.get.iframe': {
       sendResponse<'notice.get.iframe'>(iframeNoticePool)
@@ -94,3 +98,22 @@ chrome.runtime.onMessage.addListener(((msg, sender, sendResponse) => {
     }
   }
 }) as TabMessage.Listener)
+
+/**
+ * 单次后台询问同时拿回通道事件名与当前框架 CSP，减少跨进程轮询耗时，并覆盖跨源子框架
+ */
+sendToBackground({ type: 'csp.get' }).then((csp) => {
+  const id = csp?.channelId
+  if (id) {
+    if (csp.known) {
+      deliverCsp(id, csp.restrictive ? 'deny' : 'allow')
+    }
+    bindNoticeChannel(id)
+    return
+  }
+  if (!isTopWindow) return;
+  return chrome.storage.local.get('channel').then(({ channel }) => {
+    const fallbackId = (channel as StorageChannel | undefined)?.id
+    if (fallbackId) bindNoticeChannel(fallbackId)
+  })
+}).catch(() => { })
