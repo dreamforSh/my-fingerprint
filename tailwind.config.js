@@ -58,14 +58,46 @@ export default {
       }
     },
     extend: {
+      /*
+       * 动效只使用 opacity / transform（由合成器处理，不触发布局），时长 150~220ms，
+       * 曲线为快进慢出的减速曲线；系统要求减少动态效果时由 index.css 统一关闭
+       */
+      transitionTimingFunction: {
+        'out-expo': 'cubic-bezier(0.16, 1, 0.3, 1)',
+      },
       keyframes: {
         fadeIn: {
           '0%': { opacity: 0 },
           '100%': { opacity: 1 },
         },
+        /* 标签页面板进入：按切换方向（--pane-shift）水平平移 */
+        paneIn: {
+          '0%': { opacity: 0, transform: 'translateX(var(--pane-shift, 0px)) translateY(var(--pane-rise, 4px))' },
+          '100%': { opacity: 1, transform: 'none' },
+        },
+        /* 列表新增项：从上方滑入 */
+        rowIn: {
+          '0%': { opacity: 0, transform: 'translateY(-6px)' },
+          '100%': { opacity: 1, transform: 'none' },
+        },
+        /* 新增项短暂高亮后淡出 */
+        flash: {
+          '0%, 40%': { backgroundColor: 'var(--ant-color-primary-bg)' },
+          '100%': { backgroundColor: 'transparent' },
+        },
+        /* 数字变化时轻微弹跳 */
+        pop: {
+          '0%': { transform: 'scale(1)' },
+          '40%': { transform: 'scale(1.14)' },
+          '100%': { transform: 'scale(1)' },
+        },
       },
       animation: {
-        fadeIn: 'fadeIn 0.4s ease-in-out',
+        fadeIn: 'fadeIn 0.2s ease-out',
+        'fade-in': 'fadeIn 0.2s ease-out both',
+        'pane-in': 'paneIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both',
+        'row-in': 'rowIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both, flash 1.2s ease-out',
+        pop: 'pop 0.24s cubic-bezier(0.16, 1, 0.3, 1)',
       },
     },
   },

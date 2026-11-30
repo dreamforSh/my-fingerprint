@@ -2,9 +2,9 @@ import { useStorageStore } from "@/popup/stores/storage"
 import { HookType } from '@/types/enum'
 import { memo } from "react"
 import { Spin } from "antd"
-import { LoadingOutlined } from '@ant-design/icons'
 import { HookModeProvider } from "../context"
 import { HookModeCard, HookModeSelector, HookModeSubItem } from "../ui"
+import Loading from "@/components/feedback/loading"
 
 const baseTypes = [HookType.default, HookType.page, HookType.browser, HookType.domain, HookType.global]
 const switchTypes = [HookType.default, HookType.enabled, HookType.disabled]
@@ -103,7 +103,7 @@ export const StrongFpConfigGroup = memo(() => {
       <HookModeCard color='warning' isDescArray tags={unstableTag} types={disabledTypes} />
     </HookModeProvider>
 
-  </div> : <Spin indicator={<LoadingOutlined spin />} />
+  </div> : <Loading />
 })
 
 export default StrongFpConfigGroup

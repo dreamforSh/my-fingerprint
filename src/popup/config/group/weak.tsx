@@ -1,14 +1,14 @@
 import { memo, useEffect, useMemo, useState } from "react"
 import { useStorageStore } from "@/popup/stores/storage"
 import { HookType } from '@/types/enum'
-import { Input, InputNumber, Select, Spin } from "antd"
-import { LoadingOutlined } from '@ant-design/icons'
+import { Input, InputNumber, Select } from "antd"
 import TimeZoneConfigItem, { getCurrentTimeZone } from "../special/timezone"
 import { getBrowserInfo } from "@/utils/browser"
 import ClientHintsConfigItem, { getCurrentClientHints } from "../special/client-hints"
 import GPUInfoConfigItem, { getCurrentGpuInfo } from "../special/gpu-info"
 import { HookModeProvider } from "../context"
 import { HookModeCard, HookModeCustom, HookModeSelector } from "../ui"
+import Loading from "@/components/feedback/loading"
 
 const baseTypes = [HookType.default, HookType.page, HookType.browser, HookType.domain, HookType.global]
 const baseValueTypes = [...baseTypes, HookType.value]
@@ -200,7 +200,7 @@ export const WeakFpConfigGroup = memo(() => {
       </HookModeProvider>
     )}
 
-  </div> : <Spin indicator={<LoadingOutlined spin />} />
+  </div> : <Loading />
 })
 
 export default WeakFpConfigGroup

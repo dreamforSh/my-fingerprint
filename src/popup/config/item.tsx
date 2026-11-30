@@ -27,7 +27,7 @@ export const ConfigRow = ({ label, status, tags, help, control, children, classN
     className,
   )}>
     <div className="min-h-[28px] flex items-center gap-2">
-      {status && <span className={cn("size-[7px] shrink-0 rounded-full duration-300", statusDotColors[status])} />}
+      {status && <span className={cn("size-[7px] shrink-0 rounded-full transition-colors duration-300", statusDotColors[status])} />}
       <span className={cn("min-w-0", typeof label === 'string' && "truncate")}>{label}</span>
       <TagChips tags={tags} />
       {help}

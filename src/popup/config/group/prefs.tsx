@@ -2,8 +2,8 @@ import { useTranslation } from "react-i18next"
 import { useStorageStore } from "@/popup/stores/storage"
 import TipIcon from "@/components/data/tip-icon"
 import { memo, useMemo } from "react";
-import { Select, Spin } from "antd";
-import { LoadingOutlined } from '@ant-design/icons'
+import { Select } from "antd";
+import Loading from "@/components/feedback/loading";
 import { usePrefsStore } from "@/popup/stores/prefs";
 import { ConfigDesc, ConfigItemY } from "../item";
 import { useShallow } from "zustand/shallow";
@@ -76,7 +76,7 @@ export const PrefsConfigGroup = memo(() => {
         onChange={(value) => {
           config.prefs.language = value
           saveConfig()
-          prefs.setLanguage(value)
+          prefs.setLanguage(value).catch((e) => console.warn('Switch language failed:', e))
         }}
       />
     </ConfigItemY>
@@ -111,7 +111,7 @@ export const PrefsConfigGroup = memo(() => {
       />
     </ConfigItemY>
 
-  </div> : <Spin indicator={<LoadingOutlined spin />} />
+  </div> : <Loading />
 })
 
 export default PrefsConfigGroup

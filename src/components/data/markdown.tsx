@@ -1,12 +1,18 @@
-import { memo } from "react"
-import Markdown, { type Components } from "react-markdown"
+import { lazy, memo, Suspense } from "react"
 import { cn } from "@/utils/style"
 
-/**
- * 链接在新标签页打开，避免弹窗自身被导航走
+/*
+ * Markdown 只出现在帮助气泡等弹出层中：解析器（约 120KB）按需加载，不占用弹窗打开时的脚本解析时间
+ * 弹窗空闲时会预加载（见 preloadMarkdown），第一次悬停帮助图标时通常已经就绪
  */
-const components: Components = {
-  a: ({ node: _, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+const loadRenderer = () => import("./markdown-renderer")
+const MarkdownRenderer = lazy(loadRenderer)
+
+/**
+ * 预加载 Markdown 渲染器
+ */
+export const preloadMarkdown = () => {
+  loadRenderer().catch(() => { })
 }
 
 type MdProps = {
@@ -15,5 +21,8 @@ type MdProps = {
 }
 
 export const Md = memo(({ className, children }: MdProps) => {
-  return <Markdown className={cn('markdown-body max-w-64', className)} components={components}>{children}</Markdown>
+  /* 加载期间先显示纯文本，弹出层不会是空白 */
+  return <Suspense fallback={<div className={cn('markdown-body max-w-64 whitespace-pre-wrap', className)}>{children}</div>}>
+    <MarkdownRenderer className={className}>{children}</MarkdownRenderer>
+  </Suspense>
 })

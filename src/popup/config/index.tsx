@@ -1,5 +1,6 @@
 import { Badge, Collapse, type CollapseProps } from "antd"
 import { memo } from "react"
+import { useChangeCount } from "@/utils/hooks/change"
 import { useTranslation } from "react-i18next"
 import WeakFpConfigGroup, { WEAK_FP_ITEMS } from "./group/weak"
 import StrongFpConfigGroup, { STRONG_FP_ITEMS } from "./group/strong"
@@ -28,9 +29,13 @@ const countActive = (fp: HookFingerprint | undefined, items: FpItems) => {
 const CountPill = memo(({ count, total }: { count: number, total?: number }) => {
   const [t] = useTranslation()
   const text = total == null ? (count ? t('g.enabled') : t('g.disabled')) : `${count}/${total}`
+  /* 数量变化时弹跳一下，提示开关已生效；首次渲染不播放 */
+  const changes = useChangeCount(count)
   return <span
+    key={changes}
     className={cn(
-      "px-2 rounded-full text-[12px] leading-[20px] tabular-nums duration-200",
+      "inline-block px-2 rounded-full text-[12px] leading-[20px] tabular-nums transition-colors duration-200",
+      changes > 0 && "animate-pop",
       count ?
         "bg-success-50 text-success-700" :
         "bg-[--ant-color-fill-tertiary] text-[--ant-color-text-secondary]",

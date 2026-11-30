@@ -30,8 +30,11 @@
   font-weight: 400;
 
   color-scheme: light dark;
-  color: rgba(255, 255, 255, 0.87);
-  background-color: #4a4a4a;
+  /* 与 antd 布局背景（colorBgLayout）一致：脚本与样式就绪前也是同色背景，打开弹窗时不会闪一下深灰 */
+  --app-bg: #f5f5f5;
+  --app-fg: rgba(0, 0, 0, 0.88);
+  color: var(--app-fg);
+  background-color: var(--app-bg);
 
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -85,6 +88,49 @@
   --danger-700: #920b3a;
   --danger-800: #610726;
   --danger-900: #310413;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --app-bg: #000000;
+    --app-fg: rgba(255, 255, 255, 0.85);
+  }
+}
+
+:root.dark {
+  --app-bg: #000000;
+  --app-fg: rgba(255, 255, 255, 0.85);
+}
+
+body {
+  margin: 0;
+  background-color: var(--app-bg);
+}
+
+/* 主题切换的交叉淡化（View Transitions）：比默认稍短，减速收尾 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.22s;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* 系统要求减少动态效果时，关闭本扩展的全部过渡与动画（antd 组件动画由主题 token 关闭） */
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
 }
 
 .dark {
@@ -185,4 +231,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 长列表的行：屏幕外的行跳过布局与绘制（名单上百条时滚动与过滤更流畅） */
+.cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
 }

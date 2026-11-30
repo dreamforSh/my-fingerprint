@@ -3,13 +3,14 @@ import { memo } from "react"
 import { useTranslation } from "react-i18next"
 import TipIcon from "@/components/data/tip-icon"
 import { genRandomSeed, hashNumberFromString } from "@/utils/base"
-import { App, Badge, Button, Input, Spin, Switch, Tooltip } from "antd"
-import { LoadingOutlined, RedoOutlined } from '@ant-design/icons'
+import { App, Badge, Button, Input, Switch, Tooltip } from "antd"
+import { RedoOutlined } from '@ant-design/icons'
 import { requestPermission } from "@/utils/browser"
 import { ConfigDesc, ConfigItemX, ConfigItemY } from "../item"
 import { sendToBackground } from "@/utils/message"
 import { useShallow } from "zustand/shallow"
 import { Md } from "@/components/data/markdown"
+import Loading from "@/components/feedback/loading"
 
 const nsImportTag = ['unsupport-import']
 
@@ -155,7 +156,7 @@ export const ScriptConfigGroup = memo(() => {
       />
     </ConfigItemX>
 
-  </div> : <Spin indicator={<LoadingOutlined spin />} />
+  </div> : <Loading />
 })
 
 export default ScriptConfigGroup

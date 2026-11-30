@@ -1,11 +1,10 @@
 import { useShallow } from "zustand/shallow"
 import { useStorageStore } from "../stores/storage"
-import { App, Button, InputNumber, Spin, Switch, Tooltip, Typography } from "antd"
+import { App, Button, InputNumber, Switch, Tooltip, Typography } from "antd"
 import {
   CheckCircleOutlined,
   EnvironmentOutlined,
   GlobalOutlined,
-  LoadingOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   WarningFilled,
@@ -20,6 +19,7 @@ import { useAsyncApi } from "@/utils/hooks"
 import { cn } from "@/utils/style"
 import { InfoRow, PanelSection } from "../layout/panel-section"
 import i18n from "@/locales"
+import Loading from "@/components/feedback/loading"
 
 const DNS_RESULT_KEY = 'dns-leak'
 
@@ -116,7 +116,7 @@ const DnsLeakSection = () => {
       />
     </Tooltip>}
   >
-    {result ? <div className={cn('duration-200', isPending && 'opacity-50')}>
+    {result ? <div className={cn('transition-opacity duration-200', isPending && 'opacity-50')}>
       <div
         role="status"
         className={cn(
@@ -278,7 +278,7 @@ export const IpModulePanel = ({ }: {}) => {
         />
       </Tooltip>}
     >
-      {action.enable ? <div className={cn('duration-200', isPending && !input && 'opacity-50')}>
+      {action.enable ? <div className={cn('transition-opacity duration-200', isPending && !input && 'opacity-50')}>
         <InfoRow label={t('label.ip.field.ip')}>{input?.ip ? <CopyableIp ip={input.ip} /> : '--'}</InfoRow>
         <InfoRow label={t('label.ip.field.countryCode')}>{input?.countryCode ?? '--'}</InfoRow>
         <InfoRow label={t('label.ip.field.timezone')}>{input?.timezone ?? '--'}</InfoRow>
@@ -290,5 +290,5 @@ export const IpModulePanel = ({ }: {}) => {
 
     <DnsLeakSection />
 
-  </div> : <Spin indicator={<LoadingOutlined spin />} />
+  </div> : <Loading />
 }

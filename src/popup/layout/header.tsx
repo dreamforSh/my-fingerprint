@@ -43,7 +43,7 @@ export const PopupHeader = () => {
     <Logo
       size={26}
       title="My Fingerprint"
-      className={cn('shrink-0 duration-300', isEnabled ? 'text-[--ant-color-primary]' : 'text-[--ant-color-text-quaternary]')}
+      className={cn('shrink-0 transition-colors duration-300', isEnabled ? 'text-[--ant-color-primary]' : 'text-[--ant-color-text-quaternary]')}
     />
     <h1 className="m-0 text-[17px] leading-none font-black tracking-tight whitespace-nowrap">My Fingerprint</h1>
 
@@ -55,13 +55,13 @@ export const PopupHeader = () => {
         target="_blank"
         rel="noreferrer"
         className={cn(
-          'px-1.5 rounded-full font-mono text-[11px] leading-[18px] no-underline duration-200 flex items-center gap-1',
+          'px-1.5 rounded-full font-mono text-[11px] leading-[18px] no-underline transition-colors duration-200 flex items-center gap-1',
           hasNewVersion ?
             'bg-warning-50 text-warning-700 hover:bg-warning-100' :
             'bg-[--ant-color-fill-tertiary] text-[--ant-color-text-secondary] hover:text-[--ant-color-text]',
         )}
       >
-        {hasNewVersion && <span className="size-[6px] rounded-full bg-warning-500" />}
+        {hasNewVersion && <span className="size-[6px] rounded-full bg-warning-500 animate-fade-in" />}
         v{manifest.version}
       </a>
     </Tooltip>

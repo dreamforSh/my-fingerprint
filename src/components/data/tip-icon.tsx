@@ -28,7 +28,7 @@ export const TipIcon = ({ isIconOnly, color = 'default', className, style, label
       type="button"
       aria-label={label}
       className={cn(
-        'shrink-0 flex justify-center items-center rounded border-0 p-0 cursor-help duration-200 text-default-600 hover:text-default-900 select-none',
+        'shrink-0 flex justify-center items-center rounded border-0 p-0 cursor-help transition-colors duration-200 text-default-600 hover:text-default-900 select-none',
         'focus-visible:outline focus-visible:outline-2 focus-visible:outline-[--ant-color-primary]',
         isIconOnly && 'size-[20px] text-[12px]',
         triggerColor[color],

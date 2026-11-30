@@ -1,6 +1,6 @@
 import { useDebounceCallback } from "@/utils/hooks"
 import { Button, Input, Popconfirm, Segmented, Space, Tooltip } from "antd"
-import { useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   ClearOutlined,
   GlobalOutlined,
@@ -24,6 +24,14 @@ export const PoliciesView = (props: WhitelistProps) => {
   const [filterValue, setFilterValue] = useState('')
   const [addValue, setAddValue] = useState('')
   const [confirmContent, setConfirmContent] = useState<string>()
+  /* 最近添加的域名：列表中滑入并高亮，片刻后恢复普通样式 */
+  const [recentlyAdded, setRecentlyAdded] = useState<string>()
+
+  useEffect(() => {
+    if (!recentlyAdded) return;
+    const timer = setTimeout(() => setRecentlyAdded(undefined), 1500)
+    return () => clearTimeout(timer)
+  }, [recentlyAdded])
 
   const debounceSetFilterValue = useDebounceCallback((value: string) => {
     setFilterValue(value.trim())
@@ -80,17 +88,19 @@ export const PoliciesView = (props: WhitelistProps) => {
     }
     siteList.push(item)
     setAddValue('')
+    setRecentlyAdded(item)
     savePolicies()
   }
 
-  const deleteItem = (item: string) => {
+  /* 引用稳定：列表项已 memo，删除或过滤时其余行不必重新渲染 */
+  const deleteItem = useCallback((item: string) => {
     if (!policies) return;
     const idx = siteList.indexOf(item)
     if (idx !== -1) {
       siteList.splice(idx, 1)
       savePolicies()
     }
-  }
+  }, [policies, siteList, savePolicies])
 
   const cleanItem = () => {
     if (!policies) return;
@@ -150,7 +160,7 @@ export const PoliciesView = (props: WhitelistProps) => {
       </div>
       {filteredList.length ?
         <ul className="m-0 p-0 list-none overflow-y-auto no-scrollbar grow">
-          {filteredList.map((item) => <WhitelistItem key={item} item={item} filterValue={filterValue} onDelete={deleteItem} />)}
+          {filteredList.map((item) => <WhitelistItem key={item} item={item} filterValue={filterValue} isNew={item === recentlyAdded} onDelete={deleteItem} />)}
         </ul> :
         <div className="grow px-6 flex flex-col items-center justify-center gap-2 text-center text-[12px] leading-[18px] text-[--ant-color-text-tertiary]">
           <GlobalOutlined className="text-[28px] text-[--ant-color-text-quaternary]" />

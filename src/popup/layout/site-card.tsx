@@ -39,7 +39,7 @@ export const SiteCard = ({ tab }: { tab?: chrome.tabs.Tab }) => {
 
   const url = useMemo(() => tab?.url ? tryUrl(tab.url) : undefined, [tab?.url])
   const hostname = url && (url.protocol === 'http:' || url.protocol === 'https:') ? url.hostname : undefined
-  const displayName = hostname ?? (url ? (url.host ? `${url.protocol}//${url.host}` : url.href) : '--')
+  const displayName = hostname ?? (url ? (url.host ? `${url.protocol}//${url.host}` : url.href) : tab === undefined ? ' ' : '--')
 
   const isBlacklistMode = !!policies?.isBlacklistMode
   const siteList = policies ? (isBlacklistMode ? policies.blacklist : policies.whitelist) : []
@@ -52,6 +52,8 @@ export const SiteCard = ({ tab }: { tab?: chrome.tabs.Tab }) => {
 
   const [tone, status]: [Tone, string] = (() => {
     const domain = matched[0]
+    /* 标签页信息尚未取得：先留空（不显示"不支持"再跳变），保持行高不变 */
+    if (tab === undefined) return ['default', ' '];
     if (!hostname) return ['default', t('site.status.unsupported')];
     if (!config?.enable) return ['default', t('site.status.paused')];
     if (isProtected) {
@@ -87,14 +89,16 @@ export const SiteCard = ({ tab }: { tab?: chrome.tabs.Tab }) => {
   }
 
   return <section className="px-3 py-[8px] flex items-center gap-3 rounded-lg bg-[--ant-color-bg-container]">
-    <span className={cn('size-[36px] shrink-0 rounded-lg flex-center text-[18px] duration-300', toneStyles[tone].icon)}>
-      {tone === 'success' ? <SafetyCertificateOutlined /> : <GlobalOutlined />}
+    <span className={cn('size-[36px] shrink-0 rounded-lg flex-center text-[18px] transition-colors duration-300', toneStyles[tone].icon)}>
+      {tone === 'success' ? <SafetyCertificateOutlined key="safe" className="animate-fade-in" /> : <GlobalOutlined key="global" className="animate-fade-in" />}
     </span>
 
     <div className="min-w-0 grow">
       <div className="font-mono font-bold text-[14px] leading-[20px] truncate" title={displayName}>{displayName}</div>
-      <div className={cn('text-[12px] leading-[18px] truncate duration-300', toneStyles[tone].text)} role="status">{status}</div>
+      <div key={status} className={cn('text-[12px] leading-[18px] truncate transition-colors duration-300 animate-fade-in', toneStyles[tone].text)} role="status">{status}</div>
     </div>
+
+    {(tab === undefined || (hostname && !policies)) && <span className="shrink-0 w-[44px] h-[22px]" aria-hidden />}
 
     {hostname && policies && (domainMode === 'sub' ?
       /* 父域名在名单中：需确认后移除父域名 */

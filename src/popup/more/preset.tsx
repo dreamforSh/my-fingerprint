@@ -1,8 +1,8 @@
 import { GithubApi } from "@/api/github"
 import { sharedAsync } from "@/utils/timer"
-import { App, Button, Divider, Input, Modal, Popconfirm, Spin, Tag, Tooltip } from "antd"
+import { App, Button, Divider, Input, Modal, Popconfirm, Tag, Tooltip } from "antd"
 import { useEffect, useMemo, useState } from "react"
-import { CheckOutlined, DeleteOutlined, EditOutlined, LoadingOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
+import { CheckOutlined, DeleteOutlined, EditOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { useShallow } from "zustand/shallow"
 import { useStorageStore } from "../stores/storage"
 import { useI18n } from "@/utils/hooks"
@@ -10,6 +10,7 @@ import { HookType } from "@/types/enum"
 import { cn } from "@/utils/style"
 import { FETCH_TIMEOUT, fetchErrorText } from "./fetch"
 import { timeoutSignal } from "@/utils/net"
+import Loading from "@/components/feedback/loading"
 
 type PresetItem = {
   file: string
@@ -158,9 +159,7 @@ const PresetPanel = ({ }: {
   }, [selectedKey, localPresets, onlinePresets])
 
   return localPresets == null && onlinePresets == null ?
-    <div className="w-full h-56 flex-center">
-      <Spin indicator={<LoadingOutlined spin />} />
-    </div> :
+    <Loading className="w-full h-56" /> :
     <div className="w-full min-h-[220px] max-h-[320px] flex flex-col">
       <div className="w-full flex justify-between items-center pb-2 border-b border-[--ant-color-border-secondary]">
         <span className="text-[12px] text-[--ant-color-text-secondary]">
@@ -298,7 +297,7 @@ const PresetItemView = ({ title, onSelect, isSelected }: {
   return <button
     type="button"
     className={cn(
-      "w-full px-2 py-1 block text-left text-[13px] leading-[20px] truncate rounded border-0 bg-transparent text-inherit cursor-pointer duration-200",
+      "w-full px-2 py-1 block text-left text-[13px] leading-[20px] truncate rounded border-0 bg-transparent text-inherit cursor-pointer transition-colors duration-200",
       "hover:bg-[--ant-color-fill-tertiary] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[--ant-color-primary]",
       isSelected && "bg-[--ant-color-primary-bg] hover:bg-[--ant-color-primary-bg-hover] font-medium text-[--ant-color-primary]",
     )}
@@ -543,7 +542,7 @@ const PresetInfoView = ({ mode, item, onApply }: {
   }, [mode, item])
 
   return isLoading ?
-    <div className="h-full flex-center"><Spin indicator={<LoadingOutlined spin />} /></div> :
+    <Loading /> :
     preset == null ?
       <div className="h-full flex-center text-[12px] text-[--ant-color-text-quaternary]">{t('tip.data.unsupport')}</div> :
       <div className="h-full flex flex-col gap-2 overflow-y-auto no-scrollbar text-[12px]">

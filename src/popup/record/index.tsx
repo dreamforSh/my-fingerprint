@@ -7,6 +7,16 @@ import TipIcon from "@/components/data/tip-icon";
 import IframeNoticePanel from "./iframe";
 import { Md } from "@/components/data/markdown";
 
+/** 记录是否相同（键与计数都一致） */
+const isSameRecord = (a: Record<string, number>, b: Record<string, number>) => {
+  const ka = Object.keys(a)
+  if (ka.length !== Object.keys(b).length) return false
+  for (const k of ka) {
+    if (a[k] !== b[k]) return false
+  }
+  return true
+}
+
 const getRecordCount = (record: Record<string, number>) => {
   let count = 0
   for (const key of Object.keys(record)) {
@@ -35,11 +45,11 @@ export const NoticePanel = ({ tab, active = true }: NoticePanelProps) => {
     const pullData = () => {
       /* fp notice */
       sendToTab(tabId, { type: 'notice.get.fp' })
-        .then((data) => setFpNotice(data ?? {}))
+        .then((data) => setFpNotice((prev) => isSameRecord(prev, data ?? {}) ? prev : (data ?? {})))
         .catch(() => { })
       /* iframe notice */
       sendToTab(tabId, { type: 'notice.get.iframe' })
-        .then((data) => setIframeNotice(data ?? {}))
+        .then((data) => setIframeNotice((prev) => isSameRecord(prev, data ?? {}) ? prev : (data ?? {})))
         .catch(() => { })
     }
 

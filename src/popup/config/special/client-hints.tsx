@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next"
-import { Button, Checkbox, Collapse, CollapseProps, Input, Select, Spin, Tooltip } from "antd"
-import { LoadingOutlined, RedoOutlined } from '@ant-design/icons'
+import { Button, Checkbox, Collapse, CollapseProps, Input, Select, Tooltip } from "antd"
+import { RedoOutlined } from '@ant-design/icons'
 import { useI18n } from "@/utils/hooks"
 import { useEffect, useMemo, useState } from "react"
 import { HookType } from '@/types/enum'
@@ -8,6 +8,7 @@ import { sharedAsync } from "@/utils/timer"
 import { ClientHintsOption, LocalApi } from "@/api/local"
 import { HookModeCustom } from "../ui"
 import { useHookMode } from "../context"
+import Loading from "@/components/feedback/loading"
 
 const userAgentData: any = (navigator as any).userAgentData;
 
@@ -170,7 +171,7 @@ const ClientHintsConfigItem = ({ }: {}) => {
     <HookModeCustom>
       <ConfigContentView defaultValues={uaInfo} />
     </HookModeCustom>
-  </> : <Spin indicator={<LoadingOutlined spin />} />
+  </> : <Loading />
 }
 
 /**
@@ -239,7 +240,7 @@ const ResetButton = ({ onPress }: {
     <Button
       size="small"
       className="group size-[22px]"
-      icon={<RedoOutlined className="group-hover:rotate-180 duration-200" />}
+      icon={<RedoOutlined className="transition-transform duration-300 ease-out-expo group-hover:rotate-180" />}
       onClick={(e) => {
         e.stopPropagation()
         onPress?.()
