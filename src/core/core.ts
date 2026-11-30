@@ -50,6 +50,16 @@ type ContextOptions = Pick<FingerprintContext, 'info' | 'conf'> & Partial<Finger
 
 const objectSetPrototypeOf = Object.setPrototypeOf
 
+/**
+ * 窗口是否处于需要跳过的 Cloudflare 验证上下文
+ * 默认只看主机、源与祖先源（页面无法改写）；站点域名下的验证页信号仅在 sitePages 开启时检查
+ */
+export const isCfSkipped = (conf: LocalStorageConfig | undefined, win: any) => {
+  const cf = conf?.action?.cloudflare
+  if (cf?.enable === false) return false
+  return isCloudflareChallengeContext(win, cf?.sitePages === true)
+}
+
 const DESCRIPTOR_KEYS = ['value', 'writable', 'get', 'set', 'enumerable', 'configurable'] as const
 
 /**
@@ -234,6 +244,7 @@ export class FingerprintContext {
         const _handler = typeof handler === 'function' ? handler(_k) : handler;
         if (_handler) {
           target[_k] = this.newProxy(raw as any, _handler);
+          this.syncConstructor(raw, target[_k])
         }
       }
     } else {
@@ -243,9 +254,31 @@ export class FingerprintContext {
         const _handler = typeof handler === 'function' ? handler(key) : handler;
         if (_handler) {
           target[key] = this.newProxy(raw, _handler);
+          this.syncConstructor(raw, target[key])
         }
       }
     }
+  }
+
+  /**
+   * 构造函数被替换为代理后，同步 prototype.constructor
+   * 原生 Date.prototype.constructor === Date、new Worker(u).constructor === Worker；
+   * 不同步时页面一比较就能发现替换，依赖 ctor === Date 判断类型的库（如 dequal）也会出错
+   */
+  private syncConstructor = (raw: any, proxy: any) => {
+    if (typeof raw !== 'function' || raw === proxy) return;
+    try {
+      const proto = getOwnPropertyDescriptor(raw, 'prototype')?.value
+      if (proto == null || (typeof proto !== 'object' && typeof proto !== 'function')) return;
+      const desc = getOwnPropertyDescriptor(proto, 'constructor')
+      if (!desc || !hasOwn(desc, 'value') || desc.value !== raw) return;
+      const next: PropertyDescriptor = nullObject()
+      next.value = proxy
+      next.writable = desc.writable
+      next.enumerable = desc.enumerable
+      next.configurable = desc.configurable
+      if (desc.configurable || desc.writable) defineProperty(proto, 'constructor', next)
+    } catch (_) { }
   }
 
   /**
@@ -428,14 +461,15 @@ export class FingerprintContext {
     this.gthis = gthis
     this.info = info
     this.conf = conf
-    setCloudflareEnabled(conf.action?.cloudflare?.enable !== false)
+    setCloudflareEnabled(conf.action?.cloudflare?.enable !== false, conf.action?.cloudflare?.sitePages === true)
 
     this.myProxy = opt.myProxy ?? new NativeWeakSet()
     this.disown = opt.disown ?? new NativeWeakMap()
     this.reflectMark = opt.reflectMark ?? new NativeWeakSet()
     this.seed = opt.seed ?? {
       page: info.seed,
-      domain: floor(seededRandom(info.host, Number.MAX_SAFE_INTEGER, 1)),
+      /* 域名种子与用户的全局种子绑定：只由域名派生时，所有用户在同一站点上的噪音完全相同 */
+      domain: floor(seededRandom(`${conf.seed?.global ?? ''}:${info.host}`, Number.MAX_SAFE_INTEGER, 1)),
       browser: conf.seed.browser ?? genRandomSeed(),
       global: conf.seed.global ?? genRandomSeed(),
     }
@@ -473,9 +507,7 @@ export class FingerprintContext {
 
   public static hookWindow = (win: Window, opt: ContextOptions) => {
     if (!win) throw new Error('win is required');
-    if (opt.conf?.action?.cloudflare?.enable !== false && isCloudflareChallengeContext(win)) {
-      return;
-    }
+    if (isCfSkipped(opt.conf, win)) return;
 
     const { info } = opt;
     const winKey = opt.symbol?.winKey ?? channelWinKey()
@@ -551,17 +583,14 @@ export class FingerprintContext {
    */
   public hookTarget = (target?: Window | HTMLIFrameElement | Node | null) => {
     if (!target) return;
-    const checkCf = this.conf.action?.cloudflare?.enable !== false
     try {
       const _t: any = target;
       /* window 是窗口对象自有的不可伪造属性；元素上读取会落到页面可改写的 Object.prototype */
       if (hasOwn(_t, 'window') && _t === _t.window) {
-        if (checkCf && isCloudflareChallengeContext(_t)) return;
         return FingerprintContext.hookWindow(_t, this);
       }
       const cw = contentWindowOf(_t)
       if (cw && cw === cw.window) {
-        if (checkCf && isCloudflareChallengeContext(cw)) return;
         return FingerprintContext.hookWindow(cw, this)
       }
     } catch (_) { }

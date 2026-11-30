@@ -4,14 +4,32 @@ import { App, Button, Input, Tooltip } from "antd"
 import { ApiOutlined, CheckOutlined } from '@ant-design/icons';
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/shallow";
+import { FETCH_TIMEOUT, fetchErrorText } from "./fetch";
+import { timeoutSignal } from "@/utils/net";
 
 type SubscribeViewProps = {
   className?: string
 }
 
-const resolveSubscribeUrl = (raw: string) => {
+/**
+ * 解析订阅地址：只允许 https:// 远程地址，或扩展内置文件的相对路径（如 config.json，经 chrome.runtime.getURL 解析）
+ * http:// 及其他协议（file:、data: 等）一律拒绝，返回 undefined
+ */
+const resolveSubscribeUrl = (raw: string): string | undefined => {
   const url = raw.trim()
-  return url.includes("://") ? url : chrome.runtime.getURL(url)
+  if (!url) return;
+
+  /* 带协议（含 `xxx:` 前缀、`//` 协议相对地址）时只接受 https:// */
+  if (url.includes('://') || url.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(url)) {
+    if (!/^https:\/\//i.test(url)) return;
+    try {
+      return new URL(url).protocol === 'https:' ? url : undefined
+    } catch (_) {
+      return;
+    }
+  }
+
+  return chrome.runtime.getURL(url)
 }
 
 export const SubscribeView = ({ className }: SubscribeViewProps) => {
@@ -20,24 +38,29 @@ export const SubscribeView = ({ className }: SubscribeViewProps) => {
   const [saveable, setSaveable] = useState(true)
   const { message } = App.useApp()
 
-  const { config, importStorage, saveConfigAsync } = useStorageStore(useShallow((s) => ({
-    version: s.version,
+  /* 只订阅订阅地址，其余配置项的修改不会触发重渲染 */
+  const { config, subscribeUrl, importStorage, saveConfigAsync } = useStorageStore(useShallow((s) => ({
     config: s.config,
+    subscribeUrl: s.config?.subscribe?.url,
     importStorage: s.importStorage,
     saveConfigAsync: s.saveConfigAsync,
   })))
 
   useEffect(() => {
-    const url = config?.subscribe.url ?? ''
-    setInput(url)
-  }, [config?.subscribe.url])
+    setInput(subscribeUrl ?? '')
+  }, [subscribeUrl])
 
   /**
    * 测试订阅目标
    */
   const testTarget = () => {
     if (!config || !input.trim()) return;
-    fetch(resolveSubscribeUrl(input))
+    const url = resolveSubscribeUrl(input)
+    if (!url) {
+      message.error(`${t('tip.subscribe.test-fail')}: ${t('tip.subscribe.invalid-url')}`)
+      return;
+    }
+    fetch(url, { signal: timeoutSignal(FETCH_TIMEOUT) })
       .then((res) => {
         if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`)
         return res.json()
@@ -46,7 +69,7 @@ export const SubscribeView = ({ className }: SubscribeViewProps) => {
         if (!v || typeof v !== 'object') throw new Error('Invalid JSON config')
         message.success(t('tip.subscribe.test-ok'))
       })
-      .catch(e => message.error(`${t('tip.subscribe.test-fail')}: ${e}`))
+      .catch(e => message.error(`${t('tip.subscribe.test-fail')}: ${fetchErrorText(e)}`))
   }
 
   /**
@@ -56,15 +79,21 @@ export const SubscribeView = ({ className }: SubscribeViewProps) => {
     if (!config) return;
     const nextUrl = input.trim()
 
-    if (nextUrl === '') {
-      config.subscribe.url = ''
-      await saveConfigAsync()
-      message.success(t('tip.subscribe.save-ok'))
-      return
-    }
-
     try {
-      const res = await fetch(resolveSubscribeUrl(nextUrl))
+      if (nextUrl === '') {
+        config.subscribe.url = ''
+        await saveConfigAsync()
+        message.success(t('tip.subscribe.save-ok'))
+        return
+      }
+
+      const url = resolveSubscribeUrl(nextUrl)
+      if (!url) {
+        message.error(`${t('tip.subscribe.save-fail')}: ${t('tip.subscribe.invalid-url')}`)
+        return
+      }
+
+      const res = await fetch(url, { signal: timeoutSignal(FETCH_TIMEOUT) })
       if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`)
       const data = await res.json()
       if (!data || typeof data !== 'object') {
@@ -84,7 +113,7 @@ export const SubscribeView = ({ className }: SubscribeViewProps) => {
       await importStorage(data)
       message.success(t('tip.subscribe.save-ok'))
     } catch (e) {
-      message.error(`${t('tip.subscribe.save-fail')}: ${e}`)
+      message.error(`${t('tip.subscribe.save-fail')}: ${fetchErrorText(e)}`)
     }
   }
 

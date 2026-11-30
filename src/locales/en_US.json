@@ -132,6 +132,7 @@
         "createdAt": "Fetched At"
       },
       "refresh": "Refresh",
+      "refresh-fail": "Failed to refresh IP info, please check your network and try again",
       "disabled-tip": "Turn on the IP module to show your current exit IP here"
     },
     "dns": {
@@ -218,6 +219,7 @@
       "seed": "Global Seed",
       "fast-inject": "Fast Inject Mode",
       "cloudflare": "Cloudflare Compatibility",
+      "cloudflare-site-pages": "Trust Site Challenge Pages",
       "ip-module": {
         "enable": "Enable",
         "enable-languages": "Auto Configure Languages",
@@ -291,10 +293,20 @@
         "- `Firefox 136+` Authorization allowed"
       ],
       "cloudflare": [
-        "When enabled, fingerprint spoofing is skipped on Cloudflare challenge pages and the Turnstile widget (`challenges.cloudflare.com`), including script injection and request header rewriting (User-Agent, Client Hints, Accept-Language).",
+        "When enabled, fingerprint spoofing is skipped in the Cloudflare Turnstile widget (`challenges.cloudflare.com`), including script injection and request header rewriting (User-Agent, Client Hints, Accept-Language).",
         "Verification is left to the browser and you; the extension stays out of the way, so a real person is not mistaken for a bot and stuck failing the challenge.",
-        "If disabled, challenge pages are spoofed too and verification may fail."
+        "By default only the Turnstile widget is exempted. Challenge pages served on a site's own domain are exempted only when **Trust Site Challenge Pages** is also on.",
+        "If disabled, the widget is spoofed too and verification may fail."
       ],
+      "cloudflare-site-pages": [
+        "When enabled, Cloudflare challenge pages served on a site's own domain (\"Just a moment...\") are exempted as well. They are recognized by signals that come from the site itself: the URL path, the `Server-Timing` header, the page DOM and same-origin `/cdn-cgi/challenge-platform/` scripts, whose requests also keep their original headers.",
+        "***Warning: all of these signals can be forged by the website. A site can fake them to switch off fingerprint protection and read your real User-Agent, Client Hints and Accept-Language. Only turn this on if challenge pages on a site keep failing.***",
+        "Requires **Cloudflare Compatibility** to be enabled."
+      ],
+      "ip-module": {
+        "enable-languages": "Derives the browser languages from the country of your exit IP and applies them to **Browser Language**, so `navigator.languages` and the `Accept-Language` request header match that country. While on, it overrides manually configured languages; turning it off reverts the languages it set to the system value.",
+        "enable-timezone": "Derives the timezone from your exit IP and applies it to **Timezone**, using the country's languages as the date/time locales. While on, it overrides the manually configured timezone; turning it off reverts the timezone it set to the system value."
+      },
       "canvasCjk": [
         "Stops websites from using Canvas to tell whether Chinese fonts are installed or the system is Chinese. Works independently of Canvas noise.",
         "- Chinese characters that are drawn or measured render as missing-glyph boxes, like on a system without Chinese fonts",
@@ -347,7 +359,8 @@
     },
     "action": {
       "enable-fail": "Failed to enable, check the \"?\" option description",
-      "input-hostname": "Please enter a valid domain name"
+      "input-hostname": "Please enter a valid domain name",
+      "timeout": "Request timed out"
     },
     "version": {
       "mismatch": "Version mismatch"
@@ -357,7 +370,8 @@
     },
     "permission": {
       "not-required": "No permission required",
-      "remove": "Remove this permission?"
+      "remove": "Remove this permission?",
+      "denied": "Required permission was not granted"
     },
     "config": {
       "import-ok": "Config imported successfully",
@@ -372,7 +386,8 @@
       "save-fail": "Save failed",
       "test": "Subscription target test",
       "test-ok": "Subscription test passed",
-      "test-fail": "Subscription test failed"
+      "test-fail": "Subscription test failed",
+      "invalid-url": "Only https:// addresses or files bundled with the extension (e.g. config.json) are allowed"
     },
     "domain": {
       "exist": "Domain already exists",
@@ -388,6 +403,10 @@
       "scope-all-fail": "Site reset failed",
       "scope-cache-ok": "Site cache cleared, please refresh the page",
       "scope-cache-fail": "Site cleanup failed"
+    },
+    "crash": {
+      "title": "Something went wrong in the popup",
+      "reload": "Reload"
     }
   },
   "desc": {
@@ -395,8 +414,8 @@
       "When the extension loads, it will fetch configuration from the subscription target. It will overwrite the original settings and merge the site list. The configuration must be in JSON format. Refer to README.md for more details.",
       "Empty value - ` `",
       "Default - `config.json`",
-      "Local - `file:///example/config.json`",
-      "Remote - `http://example.com/config.json`"
+      "Remote - `https://example.com/config.json`",
+      "Only `https://` addresses or files bundled with the extension are accepted; `http://`, `file://` and other schemes are rejected."
     ],
     "site-cleanup": [
       "Scope: Only affects the site on this page. Other subdomains under the same domain are not affected.",
@@ -432,6 +451,8 @@
     "delete-ok": "Preset deleted",
     "rename": "Rename",
     "rename-ok": "Renamed successfully",
+    "list-fail": "Failed to load preset list ({{source}})",
+    "load-fail": "Failed to load preset",
     "created-at": "Created at",
     "updated-at": "Updated at",
     "quick-select": "Current Profile",

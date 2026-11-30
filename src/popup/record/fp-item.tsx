@@ -1,5 +1,5 @@
 import { Tag } from "antd"
-import { useMemo } from "react"
+import { memo, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 const RootKeys = ['weak', 'strong', 'other']
@@ -33,7 +33,7 @@ type FpNoticeItemProps = {
   isRoot?: boolean
 }
 
-export const FpNoticeItem = ({ title, count, isRoot }: FpNoticeItemProps) => {
+export const FpNoticeItem = memo(({ title, count, isRoot }: FpNoticeItemProps) => {
   const [t, i18n] = useTranslation()
 
   const label = useMemo(() => {
@@ -61,4 +61,4 @@ export const FpNoticeItem = ({ title, count, isRoot }: FpNoticeItemProps) => {
       </div>
       <div className="shrink-0 mr-2">x {count}</div>
     </div>
-}
+})

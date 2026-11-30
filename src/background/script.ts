@@ -38,6 +38,32 @@ export const ensureFastInject = (storage: LocalStorage) => {
 }
 
 /**
+ * 注入页面的配置：只保留核心脚本需要的字段
+ * 不含出口 IP 缓存（真实 IP）、订阅地址、自定义预设与界面偏好，
+ * 页面即使设法取得注入参数（如兼容模式下页面脚本先于注入运行）也拿不到这些信息，同时减小每个框架注入的脚本体积
+ */
+export const toInjectStorage = (storage: LocalStorage) => {
+  const { config } = storage
+  return {
+    version: storage.version,
+    channel: storage.channel,
+    policies: storage.policies,
+    config: {
+      enable: config.enable,
+      seed: config.seed,
+      fp: config.fp,
+      action: {
+        fonts: config.action.fonts,
+        cloudflare: config.action.cloudflare,
+      },
+      prefs: {
+        logLevel: config.prefs.logLevel,
+      },
+    },
+  }
+}
+
+/**
  * 注入脚本（兼容模式）
  */
 export const injectScript = async (tabId: number, storage: LocalStorage, tabUrl?: string, frameId?: number) => {
@@ -52,7 +78,8 @@ export const injectScript = async (tabId: number, storage: LocalStorage, tabUrl?
     target,
     world: 'MAIN',
     injectImmediately: true,
-    args: [{ storage, workerBlob }],
+    /* 核心脚本只读取 toInjectStorage 保留的字段 */
+    args: [{ storage: toInjectStorage(storage) as unknown as LocalStorage, workerBlob }],
     func: coreInject,
   }).catch(() => { })
 }
@@ -62,10 +89,13 @@ export const injectScript = async (tabId: number, storage: LocalStorage, tabUrl?
  */
 const getRegScriptCode = (storage: LocalStorage) => {
   if (!mScriptCode) mScriptCode = coreInject.toString();
-  return `(function(fun){fun({fun,storage:${JSON.stringify(storage)}});})(${mScriptCode});`
+  return `(function(fun){fun({fun,storage:${JSON.stringify(toInjectStorage(storage))}});})(${mScriptCode});`
 }
 
 let regQueue: Promise<unknown> = Promise.resolve()
+
+/** 已注册的脚本源码；注入内容未变化（如只改了界面偏好、订阅地址）时跳过重新注册 */
+let mRegisteredCode: string | undefined
 
 const doRegisterScript = async () => {
   const { storage } = await getLocalStorage()
@@ -73,13 +103,19 @@ const doRegisterScript = async () => {
 
   logger.debug('update injectScript in fast mode:', storage);
   if (storage.config.enable) {
+    const code = getRegScriptCode(storage)
+    if (code === mRegisteredCode) {
+      /* 确认脚本仍处于注册状态（权限被撤销再授予等情况下浏览器可能已清除） */
+      const exists = await chrome.userScripts.getScripts({ ids: [REG_ID] }).then((v) => v.length > 0).catch(() => false)
+      if (exists) return;
+    }
     const baseScript: chrome.userScripts.RegisteredUserScript = {
       id: REG_ID,
       allFrames: true,
       runAt: 'document_start',
       world: 'MAIN',
       matches: ["<all_urls>"],
-      js: [{ code: getRegScriptCode(storage) }],
+      js: [{ code }],
     }
     const withOriginFallback = [{
       ...baseScript,
@@ -97,12 +133,16 @@ const doRegisterScript = async () => {
 
     try {
       await applyScripts(withOriginFallback)
+      mRegisteredCode = code
     } catch (_) {
-      await applyScripts(fallbackScripts).catch((e) => {
+      await applyScripts(fallbackScripts).then(() => {
+        mRegisteredCode = code
+      }).catch((e) => {
         logger.warn('reRegisterScript failed:', e)
       })
     }
   } else {
+    mRegisteredCode = undefined
     await chrome.userScripts.unregister({ ids: [REG_ID] }).catch(() => { });
   }
 }

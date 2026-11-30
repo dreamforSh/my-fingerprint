@@ -70,7 +70,8 @@ export const shuffleArray = <T>(array: Readonly<T[]>, seed: number): T[] => {
  */
 export const compareVersions = function (v1: string, v2: string): -1 | 0 | 1 {
   const parse = (v: string) => {
-    const [main, pre = ''] = v.split('-');
+    /* 发布 tag 带 v 前缀（如 v3.0.0），不去掉时 parseInt('v3') 为 NaN，主版本号比较被跳过 */
+    const [main, pre = ''] = v.trim().replace(/^v/i, '').split('-');
     const parts = main.split('.').map(n => parseInt(n, 10));
     return { parts, pre };
   };
@@ -93,11 +94,25 @@ export const compareVersions = function (v1: string, v2: string): -1 | 0 | 1 {
   return 0;
 }
 
+const cryptoObj: Crypto | undefined = typeof crypto !== 'undefined' ? crypto : undefined
+const getRandomValues = cryptoObj?.getRandomValues
+const NativeUint32Array = Uint32Array
+
 /**
- * 生成随机的种子
+ * 生成随机的种子（1 ~ 2^53-1）
+ * 使用 crypto.getRandomValues 取 53 位随机数；旧实现以 Math.random()*1e6 取整作为输入，
+ * 种子空间只有约百万种，不同用户之间容易撞上同一组伪装值
  */
-export const genRandomSeed = function () {
-  return Math.floor(seededRandom(Math.random() * 1e6, Number.MAX_SAFE_INTEGER, 1))
+export const genRandomSeed = function (): number {
+  if (getRandomValues && cryptoObj) {
+    try {
+      const buf = new NativeUint32Array(2)
+      apply(getRandomValues, cryptoObj, [buf])
+      const v = (buf[0] & 0x1fffff) * 4294967296 + buf[1]
+      if (v > 0) return v
+    } catch (_) { }
+  }
+  return Math.floor(Math.random() * (Number.MAX_SAFE_INTEGER - 1)) + 1
 }
 
 /**

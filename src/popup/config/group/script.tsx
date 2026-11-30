@@ -18,13 +18,20 @@ export const ScriptConfigGroup = memo(() => {
 
   const { message } = App.useApp()
 
-  const { config, saveConfig } = useStorageStore(useShallow((s) => ({
-    version: s.version,
+  /* 配置被原地修改，订阅本组实际显示的字段（随 version 递增重新计算），其余配置项的修改不会触发重渲染 */
+  const {
+    config, saveConfig,
+    globalSeedText, fastInject, cloudflareEnable, cloudflareSitePages,
+  } = useStorageStore(useShallow((s) => ({
     config: s.config,
     saveConfig: s.saveConfig,
+    globalSeedText: s.config ? (s.config.input?.globalSeed ?? String(s.config.seed?.global ?? '')) : '',
+    fastInject: !!s.config?.action?.fastInject,
+    cloudflareEnable: s.config?.action?.cloudflare?.enable ?? true,
+    cloudflareSitePages: s.config?.action?.cloudflare?.sitePages ?? false,
   })))
 
-  const isShowBadge = !config?.action.fastInject;
+  const isShowBadge = !fastInject;
 
   /**
    * set global seed
@@ -59,10 +66,14 @@ export const ScriptConfigGroup = memo(() => {
 
     /* try */
     if (checked === true) {
-      if (await sendToBackground({
+      const available = await sendToBackground({
         type: 'api.check',
         api: 'userScripts',
-      }) !== true) {
+      }).catch((e) => {
+        console.warn('Check userScripts api failed:', e)
+        return false
+      })
+      if (available !== true) {
         message.warning(t('tip.action.enable-fail'))
         return;
       }
@@ -76,7 +87,7 @@ export const ScriptConfigGroup = memo(() => {
     saveConfig()
   }
 
-  return config ? <div key={String(!!config)}>
+  return config ? <div>
     <ConfigItemY
       label={t('item.title.seed')}
       endContent={<TipIcon.Question content={<Md>{t('item.desc.seed')}</Md>} />}
@@ -84,7 +95,7 @@ export const ScriptConfigGroup = memo(() => {
       <div className="flex gap-1">
         <Input
           className="grow"
-          value={config.input.globalSeed ?? String(config.seed.global ?? '')}
+          value={globalSeedText}
           onChange={({ target }) => onSetGlobalSeed(target.value)}
         />
         <Tooltip title={t('g.random')}>
@@ -102,10 +113,11 @@ export const ScriptConfigGroup = memo(() => {
     >
       <Switch
         className="[&_.ant-switch-inner>span]:font-bold"
-        checked={config.action.fastInject}
+        checked={fastInject}
         onChange={async (v) => {
+          /* 需在用户手势中直接请求权限（Firefox 要求），requestPermission 与 onSetFastInject 均不会抛出 */
           if (v) await requestPermission('userScripts')
-          onSetFastInject(v)
+          await onSetFastInject(v)
         }}
       />
     </ConfigItemX>
@@ -117,10 +129,27 @@ export const ScriptConfigGroup = memo(() => {
       <Switch
         className="[&_.ant-switch-inner>span]:font-bold"
         aria-label={t('item.title.cloudflare')}
-        checked={config.action.cloudflare?.enable ?? true}
+        checked={cloudflareEnable}
         onChange={(v) => {
           if (!config.action.cloudflare) config.action.cloudflare = { enable: v }
           else config.action.cloudflare.enable = v
+          saveConfig()
+        }}
+      />
+    </ConfigItemX>
+
+    <ConfigItemX
+      label={t('item.title.cloudflare-site-pages')}
+      endContent={<TipIcon.Question content={<ConfigDesc desc={t('item.desc.cloudflare-site-pages', { joinArrays: '\n\n' })} />} />}
+    >
+      <Switch
+        className="[&_.ant-switch-inner>span]:font-bold"
+        aria-label={t('item.title.cloudflare-site-pages')}
+        disabled={!cloudflareEnable}
+        checked={cloudflareSitePages}
+        onChange={(v) => {
+          if (!config.action.cloudflare) config.action.cloudflare = { enable: true, sitePages: v }
+          else config.action.cloudflare.sitePages = v
           saveConfig()
         }}
       />

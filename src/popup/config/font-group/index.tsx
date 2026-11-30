@@ -1,6 +1,6 @@
 import { debounce } from "@/utils/timer";
 import { AutoComplete, AutoCompleteProps, Button, Divider, Space, Switch, Tag } from "antd";
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckOutlined,
   PlusOutlined,
@@ -9,7 +9,7 @@ import {
 import { FontGroupProvider, useFontGroup } from "./context";
 import { useTranslation } from "react-i18next";
 
-export const FontConfigGroup = () => {
+export const FontConfigGroup = memo(() => {
   return <FontGroupProvider>
     <div className="flex flex-col gap-4">
       <FontSwitch />
@@ -19,7 +19,7 @@ export const FontConfigGroup = () => {
       <FontInput />
     </div>
   </FontGroupProvider>
-}
+})
 
 const FontSwitch = () => {
   const { t } = useTranslation()
@@ -98,14 +98,16 @@ const FontInput = () => {
 
   const [value, setValue] = useState('');
   const [options, setOptions] = useState<AutoCompleteProps['options']>([]);
+  /* 本次按键中通过方向键 + 回车选中的候选项 */
+  const selectedRef = useRef<string>()
 
   useEffect(() => {
     if (!supportedFonts) return
     setOptions(supportedFonts.map((value) => ({ value })))
   }, [supportedFonts])
 
-  const onValidAdd = () => {
-    const v = value.trim()
+  const onValidAdd = (input = value) => {
+    const v = input.trim()
     if (!v) return
     allowFont(v)
     setValue('')
@@ -131,11 +133,24 @@ const FontInput = () => {
         }}
         className="w-full"
         options={options}
-        onKeyDown={({ key }) => key === 'Enter' && onValidAdd()}
+        onSelect={(v: string) => {
+          /*
+           * 回车选中高亮的候选项时，下拉列表先触发 onSelect，再触发输入框的 onKeyDown，
+           * 此时 value 仍是输入了一半的文本，记录选中项供 onKeyDown 使用；鼠标选中时只填入输入框
+           */
+          selectedRef.current = v
+          queueMicrotask(() => selectedRef.current = undefined)
+        }}
+        onKeyDown={({ key }) => {
+          if (key !== 'Enter') return;
+          const selected = selectedRef.current
+          selectedRef.current = undefined
+          onValidAdd(selected ?? value)
+        }}
       />
       <Button
         icon={<PlusOutlined />}
-        onClick={onValidAdd}
+        onClick={() => onValidAdd()}
       />
     </Space.Compact>
   </div>

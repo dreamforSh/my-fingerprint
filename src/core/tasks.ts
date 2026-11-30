@@ -9,6 +9,8 @@ import {
   defaultViewOf,
   drawNoiseTo2d,
   findIframes,
+  isConnectedNode,
+  scriptSrcOf,
   markCanvasContext,
   charDataGet,
   charDataSubstring,
@@ -37,7 +39,7 @@ import {
 import { base64ToUint8Array } from '@/utils/array';
 import { hasCjk, hasCjkFontFamily, isCjkLocalVoice, maskCjk, parseFont, stripCjkFontFamilies } from './cjk';
 import { EMOJI_TEXT_MAX_LENGTH, isEmojiProbe } from './emoji';
-import { isCloudflareCaller } from './cloudflare';
+import { CF_SCRIPT_SELECTOR, isCloudflareCaller, noteScriptUrl } from './cloudflare';
 import { addFragColorOffset, fragmentOutputs } from './glsl';
 import { adapterInfoOf } from './gpu';
 import { isRestrictiveForWorkers } from './csp';
@@ -51,6 +53,9 @@ import {
 } from './intrinsics';
 
 const numToFixed = uncurryThis(Number.prototype.toFixed) as (n: number, digits: number) => string
+const NativeArrayBuffer = ArrayBuffer
+const NativeFloat32Array = Float32Array
+const NativeUint32Array = Uint32Array
 const TO_STRING_TAG: typeof Symbol.toStringTag = Symbol.toStringTag
 const blobSize = typeof Blob === 'undefined' ? undefined : getOwnPropertyDescriptor(Blob.prototype, 'size')?.get
 
@@ -283,14 +288,34 @@ export const hookTasks: HookTask[] = [
    * 静态与异步框架注入（持续监听，覆盖所有嵌套子树与 frame / object / embed）
    */
   {
-    onEnable: ({ win, hookTarget }) => {
+    onEnable: ({ win, conf, hookTarget }) => {
       if (!win) return;
+
+      /*
+       * 记录 Cloudflare 验证脚本是否出现（只在开启兼容时）：出现之前钩子不必为识别调用方而捕获调用栈
+       */
+      const checkCf = conf.action?.cloudflare?.enable !== false
+      let cfSeen = !checkCf
+      const origin = win.location?.origin
+      const noteScripts = (node: any) => {
+        if (cfSeen) return
+        if (noteScriptUrl(scriptSrcOf(node), origin)) {
+          cfSeen = true
+          return
+        }
+        const scripts = queryAll(node, CF_SCRIPT_SELECTOR)
+        for (let i = 0; i < scripts.length && !cfSeen; i++) {
+          if (noteScriptUrl(scriptSrcOf(scripts[i]), origin)) cfSeen = true
+        }
+      }
+      if (win.document) noteScripts(win.document)
 
       const observer: MutationObserver = new win.MutationObserver((mutations) => {
         /* 按下标遍历并使用原生 getter，页面改写迭代器或 nodeName 也无法让框架元素漏掉 */
         for (let i = 0; i < mutations.length; i++) {
           const nodes = addedNodesOf(mutations[i])
           for (let j = 0; j < nodes.length; j++) {
+            noteScripts(nodes[j])
             const frames = findIframes(nodes[j], true)
             for (let k = 0; k < frames.length; k++) {
               hookTarget(frames[k])
@@ -362,7 +387,8 @@ export const hookTasks: HookTask[] = [
         if (pre) hookFrames(pre)
         for (let i = start; i < args.length; i++) {
           const arg = args[i]
-          if (nodeTypeOf(arg) === 1) scanRoot(arg, false)
+          /* 插入到离线（未连接文档）的树中时不扫描：其中的框架没有窗口，整棵树挂到文档上时会再扫描 */
+          if (nodeTypeOf(arg) === 1 && isConnectedNode(arg)) scanRoot(arg, false)
         }
       }
 
@@ -385,29 +411,40 @@ export const hookTasks: HookTask[] = [
         }
       }
 
-      /* HTML 解析写入（innerHTML / outerHTML / insertAdjacentHTML / setHTMLUnsafe / write）：仅在字符串含 '<' 时扫描目标容器 */
-      const hasAngleBracket = (v: unknown) => {
-        if (typeof v === 'string') return strIndexOf(v, '<') !== -1
-        return v != null
+      /*
+       * HTML 解析写入（innerHTML / outerHTML / insertAdjacentHTML / setHTMLUnsafe / write）：
+       * 只有 HTML 中含框架标签或声明式 Shadow DOM 时才扫描目标容器。不含这些标签的写入不可能产生框架，
+       * 逐条 insertAdjacentHTML 追加列表、反复 document.write 时不再每次扫描整个容器或整个文档
+       * 非字符串（如 TrustedHTML）无法无副作用地读取内容，仍然扫描
+       */
+      const FRAME_TOKENS = ['<iframe', '<frame', '<object', '<embed', 'shadowroot']
+      const mayContainFrame = (v: unknown) => {
+        if (typeof v !== 'string') return v != null
+        if (strIndexOf(v, '<') === -1) return false
+        const lower = strToLowerCase(v)
+        for (let i = 0; i < FRAME_TOKENS.length; i++) {
+          if (strIndexOf(lower, FRAME_TOKENS[i]) !== -1) return true
+        }
+        return false
       }
 
       const innerHtmlHandler = {
         apply(target: any, thisArg: any, args: any) {
-          const mayContainTag = args.length > 0 && hasAngleBracket(args[0])
+          const mayContainTag = args.length > 0 && mayContainFrame(args[0])
           const res: any = apply(target, thisArg, args)
-          if (mayContainTag) scanRoot(thisArg, true)
+          if (mayContainTag && isConnectedNode(thisArg)) scanRoot(thisArg, true)
           return res
         }
       }
 
       const outerOrAdjacentHtmlHandler = (htmlArgIndex: number) => ({
         apply(target: any, thisArg: any, args: any) {
-          const mayContainTag = args.length > htmlArgIndex && hasAngleBracket(args[htmlArgIndex])
+          const mayContainTag = args.length > htmlArgIndex && mayContainFrame(args[htmlArgIndex])
           const parent = mayContainTag ? parentNodeOf(thisArg) : undefined
           const res: any = apply(target, thisArg, args)
           if (mayContainTag) {
-            scanRoot(thisArg, true)
-            if (parent) scanRoot(parent, true)
+            if (isConnectedNode(thisArg)) scanRoot(thisArg, true)
+            if (parent && isConnectedNode(parent)) scanRoot(parent, true)
           }
           return res
         }
@@ -417,7 +454,7 @@ export const hookTasks: HookTask[] = [
         apply(target: any, thisArg: any, args: any) {
           let mayContainTag = false
           for (let i = 0; i < args.length; i++) {
-            if (hasAngleBracket(args[i])) {
+            if (mayContainFrame(args[i])) {
               mayContainTag = true
               break
             }
@@ -463,8 +500,22 @@ export const hookTasks: HookTask[] = [
       useSetterProxy(win.Element.prototype, 'innerHTML', innerHtmlHandler);
       useSetterProxy(win.Element.prototype, 'outerHTML', outerOrAdjacentHtmlHandler(0));
 
+      /*
+       * 文本、注释、处理指令等 CharacterData 节点与 DocumentType 同样有 before / after / replaceWith（各接口的函数对象相互独立），
+       * 不钩取时页面可借它们插入框架，并在 MutationObserver 回调前拿到未注入的窗口
+       */
+      const childNodeProtos = [win.CharacterData?.prototype, win.DocumentType?.prototype]
+      for (let i = 0; i < childNodeProtos.length; i++) {
+        const proto = childNodeProtos[i]
+        if (proto) useProxy(proto as any, ['before', 'after', 'replaceWith'], variadicNodeInsertHandler);
+      }
+
       if (typeof win.Range?.prototype?.insertNode === 'function') {
         useProxy(win.Range.prototype, 'insertNode', singleNodeInsertHandler)
+      }
+      /* surroundContents(newParent)：newParent 连同其中的框架被插入文档 */
+      if (typeof win.Range?.prototype?.surroundContents === 'function') {
+        useProxy(win.Range.prototype, 'surroundContents', singleNodeInsertHandler)
       }
 
       /* 访问层兜底：无论框架以何种方式进入文档，读取 contentWindow / contentDocument / getSVGDocument 时同步完成注入 */
@@ -574,18 +625,15 @@ export const hookTasks: HookTask[] = [
         })
       }
 
-      let tsURLLookup: WeakMap<TrustedScriptURL, TrustedTypePolicy> | undefined
-      if ((gthis as any).TrustedTypePolicy) {
-        tsURLLookup = new NativeWeakMap()
-        useProxy((gthis as any).TrustedTypePolicy.prototype, 'createScriptURL', {
-          apply(target, thisArg: TrustedTypePolicy, args: any) {
-            const res = apply(target, thisArg, args);
-            if (res && typeof res === 'object') {
-              weakMapSet(tsURLLookup!, res as TrustedScriptURL, thisArg);
-            }
-            return res;
-          }
-        })
+      /* TrustedScriptURL 的原生字符串化方法：同时用于品牌校验（不是 TrustedScriptURL 时抛错），不经过页面可改写的 toString */
+      const trustedUrlToString: Function | undefined = NativeTrustedScriptURL?.prototype?.toString
+      const trustedUrlString = (v: unknown): string | undefined => {
+        if (!trustedUrlToString || v == null || typeof v !== 'object') return undefined
+        try {
+          return apply(trustedUrlToString, v, [])
+        } catch (_) {
+          return undefined
+        }
       }
 
       const blobOptions: BlobPropertyBag = nullObject()
@@ -736,13 +784,17 @@ export const hookTasks: HookTask[] = [
             const url = args[0];
             const isShared = name === 'shared'
 
-            if (NativeTrustedScriptURL && url instanceof NativeTrustedScriptURL && tsURLLookup) {
-              const ttp = weakMapGet(tsURLLookup, url);
-              if (ttp) {
-                const str = '' + url
-                const wrapped = wrapBlobWorker(str, args[1], isShared) ?? (!isShared ? wrapUrlWorker(str, args[1]) : undefined)
+            const trustedStr = trustedUrlString(url)
+            if (trustedStr !== undefined) {
+              /*
+               * 页面传入 TrustedScriptURL：只有确认页面没有强制 Trusted Types（CSP 已知且不限制 Worker）时，
+               * 才换成包装地址（此时普通字符串同样被接受）；否则保持原样。
+               * 不再调用页面的策略回调生成包装地址：回调会拿到含注入源码与种子的 blob 地址，可在 Worker 启动前读取
+               */
+              if (info.workerBlob === 'allow' && !metaRestricts(win?.document)) {
+                const wrapped = wrapBlobWorker(trustedStr, args[1], isShared) ?? (!isShared ? wrapUrlWorker(trustedStr, args[1]) : undefined)
                 if (wrapped) {
-                  args[0] = ttp.createScriptURL(wrapped.url)
+                  args[0] = wrapped.url
                   if (args.length > 1) args[1] = wrapped.options
                 }
               }
@@ -1084,7 +1136,11 @@ export const hookTasks: HookTask[] = [
     onEnable: ({ gthis, conf, useSeed, useProxy }) => {
       const seed = useSeed(conf.fp.other.webgl)
       if (seed != null) {
-        const randGen = makeSeededRandom(seed, 1e-2, 1e-5);
+        /*
+         * 偏移小于 8 位颜色的半个量化步长（0.5/255 ≈ 0.00196）：渐变、光照等连续颜色在舍入边界附近的像素会改变，
+         * 足以改变渲染指纹；而精确的整数颜色（如按颜色编码物体 ID 的 GPU 拾取）舍入后不变，不会选错对象
+         */
+        const randGen = makeSeededRandom(seed, 1.9e-3, 2e-4);
         const randFn = () => numToFixed(randGen(), 5);
 
         const vecOffset = `vec4(${randFn()},${randFn()},${randFn()},0)`;
@@ -1162,6 +1218,23 @@ export const hookTasks: HookTask[] = [
       const UNMASKED_RENDERER_WEBGL = 0x9246
       const isMaskedPlaceholder = (v: unknown) => v === 'WebKit' || v === 'WebKit WebGL' || v === 'Mozilla'
 
+      /* 注入时取得两类上下文的 isContextLost：以原生方法校验接收者是否是 WebGL / WebGL2 上下文（无副作用） */
+      const contextLostFns = [
+        gthis.WebGLRenderingContext?.prototype.isContextLost,
+        gthis.WebGL2RenderingContext?.prototype.isContextLost,
+      ]
+      const isGlContext = (v: unknown) => {
+        for (let i = 0; i < contextLostFns.length; i++) {
+          const fn = contextLostFns[i]
+          if (typeof fn !== 'function') continue
+          try {
+            apply(fn, v, [])
+            return true
+          } catch (_) { }
+        }
+        return false
+      }
+
       /* Report: Parameter */
       const info = useHookMode(fps.gpuInfo).value
       if (info) {
@@ -1191,16 +1264,12 @@ export const hookTasks: HookTask[] = [
               return apply(target, thisArg, args)
             }
 
-            /* 非数字参数（如带 valueOf 的对象）：先校验上下文有效再只转换一次 */
-            const isContextLost = gthis.WebGLRenderingContext?.prototype.isContextLost
-              ?? gthis.WebGL2RenderingContext?.prototype.isContextLost
-            if (isContextLost) {
-              try {
-                apply(isContextLost, thisArg, [])
-              } catch (_) {
-                return apply(target, thisArg, args)
-              }
-            }
+            /*
+             * 非数字参数（如带 valueOf 的对象、数字字符串）：先校验接收者品牌再只转换一次
+             * WebGL2RenderingContext 并不继承 WebGLRenderingContext，两者的 isContextLost 都要试，
+             * 只用 WebGL1 的会对 WebGL2 上下文抛错，进而直接返回真实值
+             */
+            if (!isGlContext(thisArg)) return apply(target, thisArg, args)
             const pname = toUint32(rawArg)
             args[0] = pname
             if (pname === UNMASKED_VENDOR_WEBGL || pname === UNMASKED_RENDERER_WEBGL) {
@@ -1460,15 +1529,28 @@ export const hookTasks: HookTask[] = [
         }
       })
 
-      const dcNoise = seededRandom(seed) * 1e-7;
+      /*
+       * reduction 在 IDL 中是 float：噪音按 float32 的最小精度单位（ulp）移动 1~3 步，结果仍是合法的 float32，
+       * 直接加一个很小的 double 会得到 Math.fround(v) !== v 的值，一比较就能识别
+       */
+      const dcSteps = (1 + floor(seededRandom(seed, 3, 0))) * (seededRandom(seed + 1) < 0.5 ? -1 : 1)
+      const f32Buffer = new NativeArrayBuffer(4)
+      const f32 = new NativeFloat32Array(f32Buffer)
+      const u32 = new NativeUint32Array(f32Buffer)
+      const nudgeFloat32 = (v: number, steps: number) => {
+        f32[0] = v
+        if (f32[0] !== v || v === 0 || v !== v) return v
+        /* 正数与负数的位表示方向相反：数值增大对应正数位 +1、负数位 -1 */
+        u32[0] = u32[0] + (v > 0 ? steps : -steps)
+        const next = f32[0]
+        return next === next && next !== Infinity && next !== -Infinity ? next : v
+      }
       useGetterProxy(win.DynamicsCompressorNode.prototype, 'reduction', (_, getter) => ({
         apply(target, thisArg, args: any) {
-          if (isCloudflareCaller()) {
-            return apply(getter, thisArg, []);
-          }
-          notify('strong.audio')
           const res = apply(getter, thisArg, []);
-          return (typeof res === 'number' && res !== 0) ? res + dcNoise : res;
+          if (typeof res !== 'number' || res === 0 || isCloudflareCaller()) return res;
+          notify('strong.audio')
+          return nudgeFloat32(res, dcSteps);
         }
       }))
 
@@ -1481,7 +1563,7 @@ export const hookTasks: HookTask[] = [
    */
   {
     condition: ({ conf }) => conf.fp.other.timezone.type !== HookType.default,
-    onEnable: ({ gthis, conf, logger, useHookMode, useProxy }) => {
+    onEnable: ({ gthis, conf, logger, useHookMode, useProxy, newProxy }) => {
       const tzValue = useHookMode(conf.fp.other.timezone).value
       if (!tzValue) return;
 
@@ -1561,8 +1643,41 @@ export const hookTasks: HookTask[] = [
         return sign * total * 1000
       }
 
-      const systemFmt = makeOffsetFormatter()
-      const customFmt = makeOffsetFormatter(tzValue.zone)
+      const rawSystemFmt = makeOffsetFormatter()
+      const rawCustomFmt = makeOffsetFormatter(tzValue.zone)
+
+      /*
+       * 偏移查询缓存：按天分桶，桶首尾偏移相同（当天没有切换）时直接复用，
+       * 避免构造、setter、getter 每次调用都执行多次 formatToParts（日期库批量处理时开销很大）
+       */
+      const makeCachedOffset = (fmt?: (time: number) => string | undefined) => {
+        if (!fmt) return;
+        let cache: Map<number, string | undefined> = new NativeMap()
+        let size = 0
+        const at = (bucket: number) => {
+          let v = mapGet(cache, bucket)
+          if (v === undefined) {
+            if (size >= 1024) {
+              /* 换新的 Map 而不调用 clear：Map.prototype.clear 可被页面改写 */
+              cache = new NativeMap()
+              size = 0
+            }
+            v = fmt(bucket * 86400000) ?? ''
+            mapSet(cache, bucket, v)
+            size++
+          }
+          return v
+        }
+        return (time: number) => {
+          if (time !== time) return fmt(time)
+          const b = floor(time / 86400000)
+          const start = at(b)
+          if (start && start === at(b + 1)) return start
+          return fmt(time)
+        }
+      }
+      const systemFmt = makeCachedOffset(rawSystemFmt)
+      const customFmt = makeCachedOffset(rawCustomFmt)
 
       const now = apply(dateGetTime, construct(_Date, []), [])
       const systemOffsetStr = systemFmt?.(now)
@@ -1600,13 +1715,7 @@ export const hookTasks: HookTask[] = [
         return before;
       }
 
-      /** 伪装时区下的时刻换算为系统时区下墙上时间相同的时刻（toCustomTime 的逆运算） */
-      const toSystemTime = (customTime: number) => {
-        if (customTime !== customTime) return customTime;
-        return wallToTime(customTime + customOffsetAt(customTime), systemOffsetAt)
-      }
-
-      /** 按系统时区解析的本地时间换算为按伪装时区解析的结果 */
+      /** 按系统时区解析的本地时间换算为按伪装时区解析的结果（仅作无法直接得到墙上时间时的回退） */
       const toCustomTime = (systemTime: number) => {
         if (systemTime !== systemTime) return systemTime;
         return wallToTime(systemTime + systemOffsetAt(systemTime), customOffsetAt)
@@ -1638,14 +1747,60 @@ export const hookTasks: HookTask[] = [
 
       type TimeParts = Partial<Record<keyof Intl.DateTimeFormatPartTypesRegistry, string>>
 
+      /* 同一时间值的分量缓存：getHours、getMinutes 等常对同一个 Date 连续调用 */
+      let partsCache: Map<number, TimeParts> = new NativeMap()
+      let partsCacheSize = 0
       const getParts = (time: number): TimeParts | undefined => {
+        const hit = mapGet(partsCache, time)
+        if (hit) return hit
         const plist = formatParts(dtFormatter, time)
         if (!plist) return;
         const acc: TimeParts = nullObject()
         for (let i = 0; i < plist.length; i++) {
           acc[plist[i].type] = plist[i].value
         }
+        if (partsCacheSize >= 256) {
+          partsCache = new NativeMap()
+          partsCacheSize = 0
+        }
+        mapSet(partsCache, time, acc)
+        partsCacheSize++
         return acc
+      }
+
+      /*
+       * Date#toString 末尾括号中的时区全名（如 "China Standard Time"），与原生一样使用默认语言；
+       * 伪装了 navigator.languages 时 Intl 的默认语言随之改变，这里保持一致
+       */
+      const langMode = useHookMode(conf.fp.navigator.languages)
+      const nameLocales = langMode.value ?? (langMode.seed != null ? resolveLanguagesBySeed(langMode.seed) : undefined)
+      let zoneNameFmt: Intl.DateTimeFormat | undefined
+      try {
+        let locales: any = undefined
+        if (nameLocales && nameLocales.length) {
+          locales = new RealmArray()
+          for (let i = 0; i < nameLocales.length; i++) locales[i] = nameLocales[i]
+        }
+        zoneNameFmt = construct(_DateTimeFormat, [locales, options({ timeZone: tzValue.zone, timeZoneName: 'long' })])
+      } catch (_) { }
+      const zoneNameAt = (time: number) => {
+        const plist = zoneNameFmt && formatParts(zoneNameFmt, time)
+        for (let i = 0; plist && i < plist.length; i++) {
+          if (plist[i].type === 'timeZoneName') return plist[i].value
+        }
+      }
+
+      /* "GMT+08:00" / "GMT"（零偏移）转为原生 toString 的 "GMT+0800" / "GMT+0000"（秒级偏移截去秒） */
+      const gmtOffset = (longOffset?: string) => {
+        const ms = longOffset ? offsetToMs(longOffset) : 0
+        const abs = ms < 0 ? -ms : ms
+        const h = floor(abs / 3600000)
+        const m = floor((abs % 3600000) / 60000)
+        return 'GMT' + (ms < 0 ? '-' : '+') + (h < 10 ? '0' + h : '' + h) + (m < 10 ? '0' + m : '' + m)
+      }
+      const zoneSuffix = (p: TimeParts, time: number) => {
+        const name = zoneNameAt(time)
+        return gmtOffset(p.timeZoneName) + (name ? ' (' + name + ')' : '')
       }
 
       const toInt = (s?: string) => {
@@ -1667,24 +1822,27 @@ export const hookTasks: HookTask[] = [
         while (s.length < 4) s = '0' + s
         return y < 0 ? '-' + s : s
       }
-      const stripColon = (s?: string) => {
-        if (s == null) return s;
-        const i = strIndexOf(s, ':')
-        return i === -1 ? s : strSlice(s, 0, i) + strSlice(s, i + 1)
-      }
 
-      /* 页面未指定时区时使用自定义时区；不改动默认语言（由 Intl 默认语言任务统一负责，避免 DateTimeFormat 与 NumberFormat 语言失配） */
+      /*
+       * 页面未指定时区时使用自定义时区；不改动默认语言（由 Intl 默认语言任务统一负责，避免 DateTimeFormat 与 NumberFormat 语言失配）
+       * 页面传入的选项对象经代理转交：原生方法读取各选项的顺序与次数不变，选项 getter 的 this 仍是页面的对象，
+       * 只在原生读取 timeZone 且其为 undefined 时换成自定义时区；null 交给原生方法抛出 TypeError
+       */
+      const tzOptionsHandler: ProxyHandler<any> = nullObject()
+      tzOptionsHandler.get = (target: any, key: PropertyKey) => {
+        const v = reflectGet(target, key, target)
+        return key === 'timeZone' && v === undefined ? tzValue.zone : v
+      }
       const useCustomTimeZone = (opts: any) => {
-        const res = opts !== null && (typeof opts === 'object' || typeof opts === 'function') ?
-          objectCreate(opts) : new RealmObject()
-        if (res.timeZone === undefined) {
-          const desc: PropertyDescriptor = nullObject()
-          desc.value = tzValue.zone
-          desc.writable = true
-          desc.enumerable = true
-          desc.configurable = true
-          defineProperty(res, 'timeZone', desc)
-        }
+        if (opts === null) return opts
+        if (typeof opts === 'object' || typeof opts === 'function') return newProxy(opts, tzOptionsHandler)
+        const res = new RealmObject()
+        const desc: PropertyDescriptor = nullObject()
+        desc.value = tzValue.zone
+        desc.writable = true
+        desc.enumerable = true
+        desc.configurable = true
+        defineProperty(res, 'timeZone', desc)
         return res
       }
 
@@ -1727,13 +1885,28 @@ export const hookTasks: HookTask[] = [
         return false
       }
 
+      const nativeParse: (s: string) => number = _Date.parse
+      const nativeUTC: (...args: number[]) => number = _Date.UTC
+
+      /*
+       * 按本地时间解析的字符串在伪装时区下的时刻
+       * 直接把它当作 UTC 解析得到墙上时间，不经过系统时区：系统时区的夏令时缺口（如 02:30 不存在）
+       * 会把时间规范化到 03:30，再换算就会把系统时区的切换规则带进结果
+       */
+      const parseLocalString = (s: string, systemTime: number): number => {
+        if (systemTime !== systemTime) return systemTime
+        let wall = apply(nativeParse, _Date, [s + 'Z'])
+        if (wall !== wall) wall = apply(nativeParse, _Date, [s + ' UTC'])
+        return wall === wall ? wallToTime(wall, customOffsetAt) : toCustomTime(systemTime)
+      }
+
       /* Date.parse */
       useProxy(_Date, 'parse', {
         apply: (target: any, thisArg: any, args: any[]) => {
           notify('weak.timezone')
           const time: number = apply(target, thisArg, args)
           const s = args.length > 0 ? asStringArg(args[0]) : undefined
-          return s !== undefined && isLocalDateString(s) ? toCustomTime(time) : time
+          return s !== undefined && isLocalDateString(s) ? parseLocalString(s, time) : time
         }
       })
 
@@ -1741,11 +1914,23 @@ export const hookTasks: HookTask[] = [
       useProxy(gthis, 'Date', {
         construct: (target, args, newTarget) => {
           notify('weak.timezone')
+          if (args.length >= 2) {
+            /*
+             * 年月日等分量：与原生一样按顺序各转换一次，再以 Date.UTC 得到伪装时区的墙上时间
+             * （月份溢出、两位数年份等规则与构造函数相同），不经过系统时区
+             */
+            const nums = new RealmArray()
+            const n = args.length < 7 ? args.length : 7
+            for (let i = 0; i < n; i++) nums[i] = +args[i]
+            const wall: number = apply(nativeUTC, _Date, nums)
+            return construct(target, [wall === wall ? wallToTime(wall, customOffsetAt) : wall], newTarget);
+          }
           const raw = construct(target, args, newTarget);
           if (!isLocalInput(args)) return raw;
           const time = apply(dateGetTime, raw, [])
           if (time !== time) return raw;
-          return construct(target, [toCustomTime(time)], newTarget);
+          const s = asStringArg(args[0])
+          return construct(target, [s !== undefined ? parseLocalString(s, time) : toCustomTime(time)], newTarget);
         },
         /* 与原生一致：作为函数调用时忽略参数，返回当前时间的字符串 */
         apply: (target, thisArg: Date, args: Parameters<typeof Date>) => {
@@ -1762,11 +1947,14 @@ export const hookTasks: HookTask[] = [
           'getTimezoneOffset': (_, time) => {
             const c = customFmt(time);
             const v = (c ? offsetToMs(c) : customOffsetMs) / 60000;
-            return -(v - v % 1)
+            const res = -(v - v % 1)
+            /* 零偏移时 -(0) 为 -0，原生为 +0 */
+            return res === 0 ? 0 : res
           },
-          'toString': (p: TimeParts) => `${p.weekday} ${p.month} ${pad2(p.day)} ${padYear(signedYear(p))} ${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)} ${stripColon(p.timeZoneName)}`,
+          /* 与原生一致："Sun Nov 29 2026 10:00:00 GMT+0800 (China Standard Time)" */
+          'toString': (p: TimeParts, time: number) => `${p.weekday} ${p.month} ${pad2(p.day)} ${padYear(signedYear(p))} ${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)} ${zoneSuffix(p, time)}`,
           'toDateString': (p) => `${p.weekday} ${p.month} ${pad2(p.day)} ${padYear(signedYear(p))}`,
-          'toTimeString': (p) => `${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)} ${stripColon(p.timeZoneName)}`,
+          'toTimeString': (p, time) => `${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)} ${zoneSuffix(p, time)}`,
           'getHours': (p) => toInt(p.hour),
           'getMinutes': (p) => toInt(p.minute),
           'getSeconds': (p) => toInt(p.second),
@@ -1815,28 +2003,54 @@ export const hookTasks: HookTask[] = [
       /* Date setter */
       {
         const dateProto: any = gthis.Date.prototype
-        const setterKeys = ['setFullYear', 'setMonth', 'setDate', 'setHours', 'setMinutes', 'setSeconds']
-        if (typeof dateProto.setYear === 'function') setterKeys[setterKeys.length] = 'setYear'
+        /* 本地时间 setter 与对应的 UTC setter：在伪装时区的墙上时间（以 UTC 表示）上修改分量 */
+        const utcSetterOf: Record<string, Function | undefined> = nullObject()
+        const setterKeys = ['setFullYear', 'setMonth', 'setDate', 'setHours', 'setMinutes', 'setSeconds', 'setMilliseconds']
+        for (let i = 0; i < setterKeys.length; i++) {
+          const k = setterKeys[i]
+          utcSetterOf[k] = dateProto['setUTC' + strSlice(k, 3)]
+        }
+        const setUTCFullYear = dateProto.setUTCFullYear
+        const hasSetYear = typeof dateProto.setYear === 'function'
 
-        useProxy(dateProto,
-          setterKeys,
-          {
-            apply(target: any, thisArg: Date, args: any[]) {
-              notify('weak.timezone');
+        const handler = (key: string) => ({
+          apply(target: any, thisArg: Date, args: any[]) {
+            notify('weak.timezone');
 
-              let time: number
-              try {
-                time = apply(dateGetTime, thisArg, [])
-              } catch (_) {
-                /* 非 Date：由原方法抛错（先于参数转换），与原生一致 */
-                return apply(target, thisArg, args)
-              }
-              /* 系统时区下墙上时间与伪装时区相同的日期上修改分量（参数由原生方法转换一次），再换算回来 */
-              const localDate = construct(_Date, [toSystemTime(time)]);
-              apply(target, localDate, args);
-              return apply(dateSetTime, thisArg, [toCustomTime(apply(dateGetTime, localDate, []))]);
+            let time: number
+            try {
+              time = apply(dateGetTime, thisArg, [])
+            } catch (_) {
+              /* 非 Date：由原方法抛错（先于参数转换），与原生一致 */
+              return apply(target, thisArg, args)
             }
-          })
+            /*
+             * 墙上时间不经过系统时区：系统时区的夏令时缺口与重叠不会影响结果，也就无法借此探测系统时区
+             * 无效日期按原生规则处理：setFullYear / setYear 以 +0 为基准，其余保持 NaN（参数仍各转换一次）
+             */
+            const isYear = key === 'setFullYear' || key === 'setYear'
+            const wall = time === time ? time + customOffsetAt(time) : (isYear ? 0 : time)
+            const wallDate = construct(_Date, [wall]);
+            if (key === 'setYear') {
+              /* setYear(y)：0~99 表示 1900~1999，只修改年份 */
+              let y = +args[0]
+              if (y === y) {
+                const yi = y - y % 1
+                if (yi >= 0 && yi <= 99) y = 1900 + yi
+              }
+              apply(setUTCFullYear, wallDate, [y]);
+            } else {
+              apply(utcSetterOf[key]!, wallDate, args);
+            }
+            const nextWall: number = apply(dateGetTime, wallDate, [])
+            return apply(dateSetTime, thisArg, [nextWall === nextWall ? wallToTime(nextWall, customOffsetAt) : nextWall]);
+          }
+        })
+
+        if (hasSetYear) setterKeys[setterKeys.length] = 'setYear'
+        useProxy(dateProto, setterKeys, (key: string) => (
+          key === 'setYear' || typeof utcSetterOf[key] === 'function' ? handler(key) : undefined
+        ))
       }
 
       /* toLocaleString */
@@ -1921,8 +2135,12 @@ export const hookTasks: HookTask[] = [
         if (typeof locales === 'string' || isLocale(locales)) {
           res[0] = locales
         } else if (typeof locales === 'object') {
-          const len = locales.length
-          for (let i = 0; i < len; i++) res[res.length] = locales[i]
+          /* 与 CanonicalizeLocaleList 一致：length 只转换一次，跳过空位（先 HasProperty 再 Get） */
+          const rawLen = +locales.length
+          const len = rawLen !== rawLen || rawLen <= 0 ? 0 : rawLen > 9007199254740991 ? 9007199254740991 : floor(rawLen)
+          for (let i = 0; i < len; i++) {
+            if (i in locales) res[res.length] = locales[i]
+          }
         }
         for (let i = 0; i < languages.length; i++) res[res.length] = languages[i]
         return res
@@ -2058,19 +2276,34 @@ export const hookTasks: HookTask[] = [
 
       if (!win) return;
 
+      /*
+       * 只对行内、单行的元素加噪（与 DomRect 相同的范围）：字体探测用的是这类由文本撑开的元素；
+       * 对固定宽高的块级元素加噪会与 getComputedStyle、getBoundingClientRect 的结果矛盾，一比较就能识别
+       * 噪音标识取元素内联样式的 font-family（原生 getter 与方法读取，页面改写 style 访问器既观察不到也无法干扰）
+       */
+      const scope = makeRectScope(win)
+      const getStyle = getOwnPropertyDescriptor(win.HTMLElement.prototype, 'style')?.get
+      const propertyValue = win.CSSStyleDeclaration?.prototype.getPropertyValue
+      const inlineFontFamily = (el: HTMLElement): string => {
+        if (!getStyle || !propertyValue) return ''
+        try {
+          return apply(propertyValue, apply(getStyle, el, []), ['font-family'])
+        } catch (_) {
+          return ''
+        }
+      }
+
       useGetterProxy(win.HTMLElement.prototype, [
         'offsetHeight', 'offsetWidth'
       ], (key, getter) => ({
         apply(target: () => any, thisArg: HTMLElement, args: any) {
-          if (isCloudflareCaller()) {
-            return apply(getter, thisArg, []);
-          }
-          notify('strong.fonts')
           const result = apply(getter, thisArg, []);
           /* 未挂载或隐藏元素原生尺寸恒为 0，加减 1 会产生不可能的负值或破坏可见性判断 */
-          if (!result) return result;
-          const mark = (thisArg.style?.fontFamily || key) + result;
-          return result + randomFontNoise(seed, mark);
+          if (!result || !scope.element(thisArg) || isCloudflareCaller()) return result;
+          const noise = randomFontNoise(seed, (inlineFontFamily(thisArg) || key) + result)
+          if (!noise || result + noise < 1) return result;
+          notify('strong.fonts')
+          return result + noise;
         }
       }))
     },
@@ -2176,13 +2409,26 @@ export const hookTasks: HookTask[] = [
             }
           }
         })
-        useProxy(win.FontFaceSet.prototype, [
-          ITERATOR, 'entries', 'keys', 'values',
-        ], (key) => ({
-          apply(target, thisArg, args) {
-            return apply(SET_METHODS[key], collectVisible(thisArg), args)
-          },
-        }))
+        /*
+         * values / keys / entries / [Symbol.iterator] 保持原生（返回原生的 FontFaceSet Iterator，类型标签、原型与实时遍历都与原生一致），
+         * 只在迭代器的 next 中跳过屏蔽字体：屏蔽字体只存在于本页的 document.fonts 中，对其他 FontFaceSet 没有影响
+         */
+        const iterProto = rawValues && fonts ? getPrototypeOf(apply(rawValues, fonts, [])) : undefined
+        const isBlockedStep = (v: any) => {
+          const face = isArray(v) ? v[0] : v
+          return face != null && typeof face === 'object' && weakSetHas(blocked, face)
+        }
+        if (iterProto && typeof iterProto.next === 'function') {
+          useProxy(iterProto, 'next', {
+            apply(target: any, thisArg: any, args: any) {
+              let step: any = apply(target, thisArg, args)
+              while (step && !step.done && isBlockedStep(step.value)) {
+                step = apply(target, thisArg, args)
+              }
+              return step
+            },
+          })
+        }
         useGetterProxy(win.FontFaceSet.prototype, 'size', (_, getter) => ({
           apply(target, thisArg) {
             const total: number = apply(getter, thisArg, [])
@@ -2360,14 +2606,19 @@ export const hookTasks: HookTask[] = [
         })
       }
 
-      /*** GPUQueue：约 5% 的数据加噪，写入副本，不修改页面传入的数组 ***/
+      /*
+       * GPUQueue：约 5% 的数据加噪，写入副本，不修改页面传入的数组
+       * 只处理小数组（指纹探测使用的少量数据）：大数组多为模型权重、网格等业务数据，
+       * 每次整体复制开销大，扰动还会改变计算结果
+       */
       {
+        const MAX_NOISY_FLOATS = 16384
         // @ts-ignore
         const proto = (gthis as any).GPUQueue?.prototype
         proto?.writeBuffer && useProxy(proto, 'writeBuffer', {
           apply(target: any, self: any, args: any) {
             const data = args[2]
-            if (typedArrayName(data) === 'Float32Array' && !isCloudflareCaller()) {
+            if (typedArrayName(data) === 'Float32Array' && typedArrayLength(data) <= MAX_NOISY_FLOATS && !isCloudflareCaller()) {
               notify('strong.webgpu')
               const copy = construct(RealmFloat32Array, [data])
               const len = typedArrayLength(copy)

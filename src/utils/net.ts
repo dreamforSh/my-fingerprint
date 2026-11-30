@@ -69,3 +69,16 @@ export async function appFetchText(
 ): Promise<string> {
   return appFetch(input, init).then((res) => res.text());
 }
+/** 默认网络请求超时（毫秒） */
+export const DEFAULT_FETCH_TIMEOUT = 10000
+
+/**
+ * 超时自动中止的信号，避免请求挂起时 sharedAsync 一直返回同一个未完成的 Promise
+ */
+export const timeoutSignal = (ms: number = DEFAULT_FETCH_TIMEOUT): AbortSignal => {
+  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms)
+  const controller = new AbortController()
+  /* 与 AbortSignal.timeout 一致地以 TimeoutError 中止，调用方可据此区分超时 */
+  setTimeout(() => controller.abort(new DOMException('signal timed out', 'TimeoutError')), ms)
+  return controller.signal
+}

@@ -3,7 +3,6 @@ import { HookType } from '@/types/enum'
 import { memo } from "react"
 import { Spin } from "antd"
 import { LoadingOutlined } from '@ant-design/icons'
-import { useShallow } from "zustand/shallow"
 import { HookModeProvider } from "../context"
 import { HookModeCard, HookModeSelector, HookModeSubItem } from "../ui"
 
@@ -33,13 +32,10 @@ export const STRONG_FP_ITEMS: Pair<keyof HookFingerprint, HookFingerprintKey>[] 
 ]
 
 export const StrongFpConfigGroup = memo(() => {
-  const { config } = useStorageStore(useShallow((s) => ({
-    config: s.config,
-    version: s.version,
-  })))
-  const fp = config?.fp
+  /* 只在指纹配置整体被替换时重渲染，各项的修改由 HookModeProvider 自行订阅 */
+  const fp = useStorageStore((s) => s.config?.fp)
 
-  return fp ? <div key={String(!!config)}>
+  return fp ? <div>
 
     <HookModeProvider obj={fp.other} name='canvas'>
       <HookModeCard types={baseTypes} extra={

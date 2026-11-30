@@ -4,7 +4,7 @@ import { isCloudflareCaller } from "./cloudflare";
 import { emitNotice } from "./channel";
 import {
   NativeWeakMap, NativeWeakSet, apply, construct, floor, fround, getOwnPropertyDescriptor, getPrototypeOf, nativeSetTimeout, nullObject, round,
-  weakMapGet, weakMapSet, weakSetAdd, weakSetHas,
+  typedArrayName, weakMapGet, weakMapSet, weakSetAdd, weakSetHas,
 } from "./intrinsics";
 
 //
@@ -74,13 +74,9 @@ export const notifyIframeOrigin = (key?: string) => {
  * 噪音由种子算出：取整等只用手写实现，页面改写 Math、Array.prototype.push 既拿不到噪音值，也无法清空噪音
  */
 
-export const randomCanvasNoise = (seed: number) => {
-  const rand = makeSeededRandom(seed, 255, 0)
-  const noise: number[] = []
-  for (let i = 0; i < 10; i++) {
-    noise[i] = floor(rand())
-  }
-  return noise
+export const randomCanvasNoise = (seed: number): number => {
+  const rand = makeSeededRandom(seed, 4294967296, 0)
+  return floor(rand()) | 0
 }
 
 /**
@@ -131,19 +127,6 @@ export const randomScreenSize = (screen: Screen, seed: number) => {
 // 
 // --- other ---
 // 
-
-type U8Array = Uint8ClampedArray | Uint8Array;
-
-const isPixelEqual = (p1: U8Array, p2: U8Array) => {
-  return p1[0] === p2[0] && p1[1] === p2[1] && p1[2] === p2[2] && p1[3] === p2[3];
-}
-
-const pixelCopy = (src: U8Array, dst: U8Array, index: number) => {
-  dst[0] = src[index]
-  dst[1] = src[index + 1]
-  dst[2] = src[index + 2]
-  dst[3] = src[index + 3]
-}
 
 //
 // --- 参数转换 ---
@@ -199,6 +182,7 @@ for (const name of ['HTMLIFrameElement', 'HTMLObjectElement', 'HTMLEmbedElement'
 const getDefaultView = getterOf(protoOf('Document'), 'defaultView')
 const docCreateElement: Function | undefined = protoOf('Document')?.createElement
 const NativeOffscreenCanvas: any = typeof OffscreenCanvas === 'undefined' ? undefined : OffscreenCanvas
+const dateNow = Date.now
 const getNodeListLength = getterOf(protoOf('NodeList'), 'length')
 const nodeListItem: Function | undefined = protoOf('NodeList')?.item
 const getAddedNodes = getterOf(protoOf('MutationRecord'), 'addedNodes')
@@ -294,18 +278,39 @@ export const makeRectScope = (win: Window & typeof globalThis) => {
     }
   }
 
+  /*
+   * 计算样式的判断结果短时缓存（同一元素 16ms 内复用）：getComputedStyle 会触发样式计算，
+   * 布局代码在循环中反复读取 getBoundingClientRect / offsetWidth 时开销很大
+   */
+  const styleCache: WeakMap<object, { t: number, ok: boolean }> = new NativeWeakMap()
+  const isAutoSized = (el: Element): boolean => {
+    const now = dateNow()
+    const hit = weakMapGet(styleCache, el)
+    if (hit && now - hit.t < 16 && now >= hit.t) return hit.ok
+    let ok = false
+    try {
+      if (apply(getNamespaceURI!, el, []) === XHTML_NS) {
+        const style = apply(computedStyle, win, [el])
+        ok = apply(propertyValue!, style, ['width']) === 'auto' && apply(propertyValue!, style, ['height']) === 'auto'
+      }
+    } catch (_) {
+      ok = false
+    }
+    const entry = nullObject<{ t: number, ok: boolean }>()
+    entry.t = now
+    entry.ok = ok
+    weakMapSet(styleCache, el, entry)
+    return ok
+  }
+
   return {
-    /** @param count 已取得的矩形数量（getClientRects 中），未知时读取 */
+    /**
+     * 行内、单行（只有一个矩形）的 HTML 元素：尺寸由文本决定，加噪不会与 CSS 指定的宽高矛盾
+     * @param count 已取得的矩形数量（getClientRects 中），未知时读取
+     */
     element: (el: Element, count?: number): boolean => {
       if (!getNamespaceURI || !computedStyle || !propertyValue) return false
-      try {
-        if (apply(getNamespaceURI, el, []) !== XHTML_NS) return false
-        const style = apply(computedStyle, win, [el])
-        if (apply(propertyValue, style, ['width']) !== 'auto') return false
-        if (apply(propertyValue, style, ['height']) !== 'auto') return false
-      } catch (_) {
-        return false
-      }
+      if (!isAutoSized(el)) return false
       return (count ?? rectCount(elementRects, el)) === 1
     },
     range: (range: Range, count?: number): boolean => (count ?? rectCount(rangeRects, range)) === 1,
@@ -317,6 +322,7 @@ const NODE_GETTERS = {
   firstChild: getterOf(protoOf('Node'), 'firstChild'),
   lastChild: getterOf(protoOf('Node'), 'lastChild'),
   childNodes: getterOf(protoOf('Node'), 'childNodes'),
+  isConnected: getterOf(protoOf('Node'), 'isConnected'),
 }
 const CHAR_DATA_GETTERS = {
   length: getterOf(protoOf('CharacterData'), 'length'),
@@ -371,6 +377,20 @@ const nodeListToArray = (list: any): any[] => {
 }
 
 /** 安全读取 Node.nodeType（非 Node 对象返回 0，不向外部抛出异常） */
+/**
+ * 节点是否已连接到文档（原生 getter）
+ * 未连接的框架没有窗口，无需扫描：离线构建的 DOM 树最终挂到文档上时会被再次扫描
+ * 无法判断时视为已连接，宁可多扫描也不漏注入
+ */
+export const isConnectedNode = (node: any): boolean => {
+  if (!NODE_GETTERS.isConnected || node == null || typeof node !== 'object') return true
+  try {
+    return apply(NODE_GETTERS.isConnected, node, []) !== false
+  } catch (_) {
+    return true
+  }
+}
+
 export const nodeTypeOf = (node: any): number => {
   if (!NODE_GETTERS.nodeType || node == null || typeof node !== 'object') return 0
   try {
@@ -403,6 +423,18 @@ export const queryAll = (root: any, selector: string): any[] => {
 }
 
 const FRAME_SELECTOR = 'iframe,frame,object,embed'
+
+/**
+ * 脚本元素的 src 属性（原生方法读取），不是脚本元素时返回 null
+ */
+export const scriptSrcOf = (node: any): string | null => {
+  if (nodeNameOf(node) !== 'SCRIPT') return null
+  try {
+    return attrOf(node, 'src')
+  } catch (_) {
+    return null
+  }
+}
 
 export const isFrameNode = (node: any): boolean => {
   const name = nodeNameOf(node)
@@ -608,61 +640,130 @@ export const getCanvas2d = (canvas: any): { width: number, height: number, ctx: 
   return ctx ? { width, height, ctx, natives: n } : undefined
 }
 
+const imul = Math.imul
+const NativeUint32Array = Uint32Array
+const NativeUint16Array = Uint16Array
+const typedArrayProto = getPrototypeOf(Uint8Array.prototype)
+const getTypedBuffer = getterOf(typedArrayProto, 'buffer')!
+const getTypedByteOffset = getterOf(typedArrayProto, 'byteOffset')!
+
+const mix32 = (h: number, v: number) => {
+  h = imul(h ^ v, 0x9E3779B1)
+  return h ^ (h >>> 15)
+}
+
+/** 读取区域外一圈的像素（与区域同格式），用于判断区域边缘像素的邻居；为空表示透明黑 */
+export type NoiseBorder = {
+  top?: ArrayLike<number>
+  bottom?: ArrayLike<number>
+  left?: ArrayLike<number>
+  right?: ArrayLike<number>
+}
+
 /**
- * 对像素缓冲区副本施加微幅幂等扰动（纯函数，不修改原画布）：
- * - 全透明像素（alpha === 0）保持不变，避免在空白透明区域产生可见杂点
- * - 全不透明边缘像素（alpha === 255）仅对 RGB 单通道施加 ±1 扰动，保持 alpha === 255 不变：
- *   既避免在不透明画布上产生原生物理上不可能出现的半透明像素，也彻底消除预乘 Alpha 量化失真
- * - 半透明抗锯齿边缘像素（0 < alpha < 255）对 alpha 在 [1, 254] 区间内微调 ±1
+ * 以 32 位字访问像素：8 位格式每像素 1 个字，rgba-float16 每像素 2 个字；不支持的格式返回 undefined
  */
-export const applyNoiseToPixels = (pixelData: U8Array, sw: number, sh: number, noise: number[]): boolean => {
-  if (sw <= 2 || sh <= 2 || noise.length === 0) return false
-  let noiseIndex = 0
-  let isChanged = false
+const pixelWords = (data: any, pixels: number) => {
+  const kind = typedArrayName(data)
+  const wpp = kind === 'Uint8ClampedArray' || kind === 'Uint8Array' ? 1 : kind === 'Float16Array' ? 2 : 0
+  if (!wpp) return;
+  const words: Uint32Array = construct(NativeUint32Array, [apply(getTypedBuffer, data, []), apply(getTypedByteOffset, data, []), pixels * wpp])
+  return { wpp, words }
+}
 
-  const Arr = Uint8ClampedArray
-  const center = new Arr(4)
-  const up = new Arr(4)
-  const down = new Arr(4)
-  const left = new Arr(4)
-  const right = new Arr(4)
+/**
+ * 对像素缓冲区施加微幅扰动（只修改读出的副本，不修改原画布）
+ *
+ * 是否加噪只由种子、像素自身及其上下左右邻居的颜色决定，与像素在读取区域中的位置无关：
+ * 分条读取、偏移读取、drawImage 平移后读取得到的噪音都与整图读取一致，无法拼接或比对出真实像素
+ * - 全透明像素、与任一邻居颜色相同的像素（纯色区域）保持不变，纯色填充的检测读不出噪音
+ * - 8 位格式：不透明像素只对 RGB 单通道 ±1（alpha 保持 255）；半透明像素对 alpha 在 [1, 254] 内 ±1
+ * - rgba-float16 格式：按半精度位表示 ±1（最小可表示变化），不透明像素的 alpha 保持 1.0
+ * 先按原始数据收集需要加噪的像素再统一修改，判断不受已修改像素影响
+ * @param border 读取区域外一圈的像素；为空时视为透明黑（读取区域即整张画布时与原生越界读取一致）
+ */
+export const applyNoiseToPixels = (pixelData: any, sw: number, sh: number, key: number, border?: NoiseBorder): boolean => {
+  if (!(sw > 0 && sh > 0)) return false
+  const pw = pixelWords(pixelData, sw * sh)
+  if (!pw) return false
+  const { wpp, words } = pw
+  const bTop = border?.top && pixelWords(border.top, sw)?.words
+  const bBottom = border?.bottom && pixelWords(border.bottom, sw)?.words
+  const bLeft = border?.left && pixelWords(border.left, sh)?.words
+  const bRight = border?.right && pixelWords(border.right, sh)?.words
 
-  outer: for (let row = 1; row < sh - 2; row += 2) {
-    for (let col = 1; col < sw - 2; col += 2) {
-      if (noise.length === noiseIndex) { break outer; }
+  /* 邻居的第 w 个字：区域外从 border 读取 */
+  const neighbor = (x: number, y: number, w: number): number => {
+    if (y < 0) return bTop ? bTop[x * wpp + w] : 0
+    if (y >= sh) return bBottom ? bBottom[x * wpp + w] : 0
+    if (x < 0) return bLeft ? bLeft[y * wpp + w] : 0
+    if (x >= sw) return bRight ? bRight[y * wpp + w] : 0
+    return words[(y * sw + x) * wpp + w]
+  }
 
-      const index = (row * sw + col) * 4
+  const u16 = wpp === 2 ? construct(NativeUint16Array, [apply(getTypedBuffer, pixelData, []), apply(getTypedByteOffset, pixelData, []), sw * sh * 4]) as Uint16Array : undefined
+
+  /* 收集命中的像素（无原型对象作列表，不经过页面可改写的 Array.prototype） */
+  const hits: Record<number, number> = nullObject()
+  let count = 0
+
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const p = y * sw + x
+      const base = p * wpp
+      const alphaZero = u16 ? (u16[p * 4 + 3] & 0x7fff) === 0 : pixelData[p * 4 + 3] === 0
+      if (alphaZero) continue
+
+      /* 先只用像素自身粗筛 1/4，减少大画布的邻居比较开销 */
+      let h = key
+      for (let w = 0; w < wpp; w++) h = mix32(h, words[base + w])
+      if ((h & 3) !== 0) continue
+
+      let edge = true
+      for (let n = 0; n < 4 && edge; n++) {
+        const nx = n === 0 ? x : n === 1 ? x : n === 2 ? x - 1 : x + 1
+        const ny = n === 0 ? y - 1 : n === 1 ? y + 1 : y
+        let same = true
+        for (let w = 0; w < wpp; w++) {
+          const v = neighbor(nx, ny, w)
+          if (v !== words[base + w]) same = false
+          h = mix32(h, v)
+        }
+        if (same) edge = false
+      }
+      if (!edge || ((h >>> 2) & 3) !== 0) continue
+
+      hits[count++] = p
+      hits[count++] = h
+    }
+  }
+
+  for (let i = 0; i < count; i += 2) {
+    const p = hits[i]
+    const h = hits[i + 1]
+    const delta = (h >>> 4) & 1 ? 1 : -1
+    const ch = ((h >>> 5) & 0xffff) % 3
+    if (u16) {
+      const ai = p * 4 + 3
+      const opaque = u16[ai] === 0x3c00
+      const idx = opaque ? p * 4 + ch : ai
+      const v = u16[idx]
+      /* 只在有限正数范围内调整，不越过 0 / 1.0（alpha）或无穷大 */
+      const max = opaque ? 0x7bff : 0x3bff
+      u16[idx] = v <= 0 ? 1 : v >= max ? v - 1 : v + delta
+    } else {
+      const index = p * 4
       const alpha = pixelData[index + 3]
-      if (alpha === 0) continue;
-
-      pixelCopy(pixelData, center, index)
-
-      pixelCopy(pixelData, up, ((row - 1) * sw + col) * 4)
-      if (isPixelEqual(center, up)) continue;
-
-      pixelCopy(pixelData, down, ((row + 1) * sw + col) * 4)
-      if (isPixelEqual(center, down)) continue;
-
-      pixelCopy(pixelData, left, (row * sw + (col - 1)) * 4)
-      if (isPixelEqual(center, left)) continue;
-
-      pixelCopy(pixelData, right, (row * sw + (col + 1)) * 4)
-      if (isPixelEqual(center, right)) continue;
-
-      const nVal = noise[noiseIndex++]
-      const delta = (nVal & 1) ? 1 : -1
       if (alpha === 255) {
-        const ch = nVal % 3
         const v = pixelData[index + ch]
         pixelData[index + ch] = v === 255 ? 254 : v === 0 ? 1 : v + delta
       } else {
         pixelData[index + 3] = alpha === 254 ? 253 : alpha === 1 ? 2 : alpha + delta
       }
-      isChanged = true
     }
   }
 
-  return isChanged
+  return count > 0
 }
 
 /**
@@ -671,19 +772,57 @@ export const applyNoiseToPixels = (pixelData: U8Array, sw: number, sh: number, n
  */
 export const drawNoiseTo2d = (
   _: FingerprintContext,
-  noise: number[],
+  key: number,
   target: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   args: any[],
 ) => {
   /* 类型不符时交给原生方法抛出与原生一致的错误 */
   const n = pickCanvasNatives(target, 'ctxCanvas') ?? (CANVAS_NATIVES[0] ?? CANVAS_NATIVES[1])!
+
+  /*
+   * 坐标参数先转换为数值再交给原生方法：之后还要用它们读取区域外一圈的像素，
+   * 不重复转换就不会再次调用页面对象的 valueOf（参数不足时不转换，由原生先报参数个数错误）
+   */
+  if (args.length >= 4) {
+    for (let i = 0; i < 4; i++) {
+      if (typeof args[i] !== 'number') args[i] = +args[i]
+    }
+  }
   const imageData = apply(n.getImageData, target, args)
   const sw: number = apply(getImageDataWidth, imageData, [])
   const sh: number = apply(getImageDataHeight, imageData, [])
   if (sw <= 0 || sh <= 0 || isCloudflareCaller()) return imageData;
 
+  /* 原生调用成功，参数均为合法数值；宽高为负时区域原点在另一侧 */
+  const rw = args[2] | 0
+  const rh = args[3] | 0
+  const x0 = (args[0] | 0) + (rw < 0 ? rw : 0)
+  const y0 = (args[1] | 0) + (rh < 0 ? rh : 0)
+
+  let border: NoiseBorder | undefined
+  try {
+    const canvas = n.ctxCanvas ? apply(n.ctxCanvas, target, []) : undefined
+    const cn = canvas && pickCanvasNatives(canvas, 'width')
+    const cw: number = cn ? apply(cn.width!, canvas, []) : 0
+    const ch: number = cn ? apply(cn.height!, canvas, []) : 0
+    /* 读取区域覆盖整张画布时，区域外都是透明黑，无需再读 */
+    if (!(x0 <= 0 && y0 <= 0 && x0 + sw >= cw && y0 + sh >= ch)) {
+      const read = (x: number, y: number, w: number, h: number) => {
+        const opts = args.length > 4 ? [x, y, w, h, args[4]] : [x, y, w, h]
+        return apply(getImageDataData, apply(n.getImageData, target, opts), [])
+      }
+      border = nullObject()
+      border.top = read(x0, y0 - 1, sw, 1)
+      border.bottom = read(x0, y0 + sh, sw, 1)
+      border.left = read(x0 - 1, y0, 1, sh)
+      border.right = read(x0 + sw, y0, 1, sh)
+    }
+  } catch (_) {
+    border = undefined
+  }
+
   const pixelData = apply(getImageDataData, imageData, [])
-  applyNoiseToPixels(pixelData, sw, sh, noise)
+  applyNoiseToPixels(pixelData, sw, sh, key, border)
   return imageData
 }
 
@@ -693,7 +832,7 @@ export const drawNoiseTo2d = (
  * - 跨域污染（tainted）画布读取失败时返回 undefined，交由原方法抛出与原生完全一致的 SecurityError
  */
 export const cloneNoisedCanvas = (
-  noise: number[],
+  noise: number,
   canvas: any,
   needHtmlCanvas: boolean,
   doc?: Document,
@@ -804,7 +943,8 @@ export const hookTextMetrics = (
       const value = apply(getter, thisArg, [])
       const mark = weakMapGet(marks, thisArg)
       if (mark == null || typeof value !== 'number' || value === 0 || isCloudflareCaller()) return value;
-      return value + noise(mark, key)
+      /* 结果保持为 float32 可表示的值：引擎内部以 float 计算文本宽度，加噪后不应出现 Math.fround(v) !== v */
+      return fround(value + noise(mark, key))
     }
   }))
 }

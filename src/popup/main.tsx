@@ -5,17 +5,21 @@ import './index.css'
 import '@/locales'
 import { App, ConfigProvider } from 'antd'
 import { usePrefsStore } from './stores/prefs'
+import ErrorBoundary from '@/components/feedback/error-boundary'
 
 function MainApp() {
-  const prefs = usePrefsStore()
+  /* 只订阅主题配置，切换标签页等其他偏好变化不会重渲染整个应用 */
+  const themeConfig = usePrefsStore((s) => s.getThemeConfig())
 
   useEffect(() => {
-    prefs.initLanguage()
+    usePrefsStore.getState().initLanguage()
   }, [])
 
-  return <ConfigProvider theme={prefs.getThemeConfig()}>
+  return <ConfigProvider theme={themeConfig}>
     <App>
-      <Application />
+      <ErrorBoundary>
+        <Application />
+      </ErrorBoundary>
     </App>
   </ConfigProvider>
 }

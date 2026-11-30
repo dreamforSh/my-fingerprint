@@ -1,4 +1,5 @@
 import { Badge, Collapse, type CollapseProps } from "antd"
+import { memo } from "react"
 import { useTranslation } from "react-i18next"
 import WeakFpConfigGroup, { WEAK_FP_ITEMS } from "./group/weak"
 import StrongFpConfigGroup, { STRONG_FP_ITEMS } from "./group/strong"
@@ -17,14 +18,14 @@ const countActive = (fp: HookFingerprint | undefined, items: FpItems) => {
   if (!fp) return 0;
   return items.filter(([group, key]) => {
     const mode: HookMode | undefined = (fp[group] as any)?.[key]
-    return mode != null && mode.type !== HookType.default
+    return mode != null && typeof mode.type === 'number' && mode.type !== HookType.default
   }).length
 }
 
 /**
  * 已开启数量
  */
-const CountPill = ({ count, total }: { count: number, total?: number }) => {
+const CountPill = memo(({ count, total }: { count: number, total?: number }) => {
   const [t] = useTranslation()
   const text = total == null ? (count ? t('g.enabled') : t('g.disabled')) : `${count}/${total}`
   return <span
@@ -36,35 +37,36 @@ const CountPill = ({ count, total }: { count: number, total?: number }) => {
     )}
     title={total == null ? undefined : t('label.config.active', { count, total })}
   >{text}</span>
-}
+})
 
 export const FConfig = () => {
   const [t] = useTranslation()
 
-  const { config } = useStorageStore(useShallow((state) => ({
-    config: state.config,
-    version: state.version,
+  /* 配置被原地修改后 version 递增，这里只订阅由配置派生的计数，计数不变时不重渲染 */
+  const { strongCount, weakCount, isFontEnabled, isShowScriptBadge } = useStorageStore(useShallow((s) => ({
+    strongCount: countActive(s.config?.fp, STRONG_FP_ITEMS),
+    weakCount: countActive(s.config?.fp, WEAK_FP_ITEMS),
+    isFontEnabled: !!s.config?.action?.fonts?.enable,
+    isShowScriptBadge: !s.config?.action?.fastInject,
   })))
-
-  const isShowScriptBadge = !config?.action.fastInject;
 
   const items: CollapseProps['items'] = [
     {
       key: 'strong',
       label: t('label.config.strong'),
-      extra: <CountPill count={countActive(config?.fp, STRONG_FP_ITEMS)} total={STRONG_FP_ITEMS.length} />,
+      extra: <CountPill count={strongCount} total={STRONG_FP_ITEMS.length} />,
       children: <StrongFpConfigGroup />,
     },
     {
       key: 'weak',
       label: t('label.config.weak'),
-      extra: <CountPill count={countActive(config?.fp, WEAK_FP_ITEMS)} total={WEAK_FP_ITEMS.length} />,
+      extra: <CountPill count={weakCount} total={WEAK_FP_ITEMS.length} />,
       children: <WeakFpConfigGroup />,
     },
     {
       key: 'font',
       label: t('label.config.font'),
-      extra: <CountPill count={config?.action.fonts.enable ? 1 : 0} />,
+      extra: <CountPill count={isFontEnabled ? 1 : 0} />,
       children: <FontConfigGroup />,
     },
     {

@@ -8,6 +8,7 @@ import {
   isCloudflareChallengeContext,
   isCloudflareScriptUrl,
   isCloudflareCaller,
+  noteScriptUrl,
   setCloudflareEnabled,
 } from '../src/core/cloudflare.ts'
 
@@ -59,12 +60,29 @@ test('isCloudflareChallengeContext matches the widget frame and its sub-frames',
   assert.equal(isCloudflareChallengeContext(fakeWindow({ ancestorOrigins: [cf, 'https://example.com'] })), true)
 })
 
-test('isCloudflareChallengeContext matches the interstitial challenge page on the site domain', () => {
-  assert.equal(isCloudflareChallengeContext(fakeWindow({
+test('isCloudflareChallengeContext matches the interstitial challenge page on the site domain only with sitePages', () => {
+  const win = fakeWindow({
     hostname: 'example.com',
     origin: 'https://example.com',
     serverTiming: [{ name: 'chlray', description: 'a42b890d793420a7' }],
-  })), true)
+  })
+  assert.equal(isCloudflareChallengeContext(win, true), true)
+  // 默认不信任站点可伪造的 Server-Timing
+  assert.equal(isCloudflareChallengeContext(win), false)
+})
+
+test('site-controlled challenge signals cannot switch protection off by default', () => {
+  const forged = [
+    { location: { hostname: 'tracker.example', pathname: '/turnstile/fp.html' } },
+    { location: { hostname: 'tracker.example', pathname: '/cdn-cgi/challenge-platform/fp.html' } },
+    { location: { hostname: 'shop.example' }, document: { getElementById: (id) => id === 'challenge-form' ? {} : null } },
+    { location: { hostname: 'shop.example' }, document: { title: 'Just a moment...' } },
+    fakeWindow({ hostname: 'shop.example', origin: 'https://shop.example', serverTiming: [{ name: 'chlray' }] }),
+  ]
+  for (const win of forged) {
+    assert.equal(isCloudflareChallengeContext(win), false)
+    assert.equal(isCloudflareChallengeContext(win, false), false)
+  }
 })
 
 test('isCloudflareChallengeContext ignores normal pages', () => {
@@ -87,21 +105,21 @@ test('isCloudflareChallengeContext ignores normal pages', () => {
   }), false)
 })
 
-test('isCloudflareChallengeContext matches path and DOM challenge markers', () => {
+test('isCloudflareChallengeContext matches path and DOM challenge markers with sitePages', () => {
   assert.equal(isCloudflareChallengeContext({
     location: { hostname: 'example.com', pathname: '/cdn-cgi/challenge-platform/h/b/orchestrate/chk/v1' }
-  }), true)
+  }, true), true)
   assert.equal(isCloudflareChallengeContext({
     location: { hostname: 'example.com', pathname: '/turnstile/v0/api.js' }
-  }), true)
+  }, true), true)
   assert.equal(isCloudflareChallengeContext({
     location: { hostname: 'example.com' },
     document: { getElementById: (id) => id === 'challenge-running' ? {} : null }
-  }), true)
+  }, true), true)
   assert.equal(isCloudflareChallengeContext({
     location: { hostname: 'example.com' },
     document: { title: 'Just a moment... | Cloudflare' }
-  }), true)
+  }, true), true)
 })
 
 test('isCloudflareScriptUrl matches by host and same-origin challenge path only', () => {
@@ -142,6 +160,14 @@ test('isCloudflareCaller recognizes a direct call from a Cloudflare script', () 
     '(function (fn) { return fn() })',
     { filename: 'https://challenges.cloudflare.com/turnstile/v0/api.js' },
   )
+  // 页面尚未加载验证脚本时不识别调用方（也不捕获调用栈）
+  assert.equal(run(isCloudflareCaller), false)
+  // 无关脚本与伪造的同源路径（未开启 sitePages）不会开启识别
+  assert.equal(noteScriptUrl('https://example.com/app.js'), false)
+  assert.equal(noteScriptUrl('https://example.com/cdn-cgi/challenge-platform/fp.js', 'https://example.com'), false)
+  assert.equal(run(isCloudflareCaller), false)
+  // 页面加载了 Turnstile 脚本之后
+  assert.equal(noteScriptUrl('https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'), true)
   // 由 Cloudflare 脚本直接调用
   assert.equal(run(isCloudflareCaller), true)
   // 关闭 Cloudflare 兼容开关后不再豁免

@@ -17,32 +17,54 @@ const getRecordCount = (record: Record<string, number>) => {
 
 type NoticePanelProps = {
   tab?: chrome.tabs.Tab
+  /** 面板是否处于显示状态，未显示时暂停轮询 */
+  active?: boolean
 }
 
-export const NoticePanel = ({ tab }: NoticePanelProps) => {
+export const NoticePanel = ({ tab, active = true }: NoticePanelProps) => {
   const [t] = useTranslation();
   const [fpNotice, setFpNotice] = useState<Record<string, number>>({})
   const [iframeNotice, setIframeNotice] = useState<Record<string, number>>({})
 
   useEffect(() => {
     const tabId = tab?.id
-    if (tabId == null) return;
+    if (tabId == null || !active) return;
+
+    let timer: ReturnType<typeof setInterval> | undefined
 
     const pullData = () => {
       /* fp notice */
       sendToTab(tabId, { type: 'notice.get.fp' })
-        .then((data) => setFpNotice(data))
+        .then((data) => setFpNotice(data ?? {}))
         .catch(() => { })
       /* iframe notice */
       sendToTab(tabId, { type: 'notice.get.iframe' })
-        .then((data) => setIframeNotice(data))
+        .then((data) => setIframeNotice(data ?? {}))
         .catch(() => { })
     }
 
-    pullData()
-    const timer = setInterval(pullData, 3000)
-    return () => clearInterval(timer)
-  }, [tab?.id])
+    /* 面板可见时立即拉取一次并开始轮询，弹窗隐藏时暂停 */
+    const start = () => {
+      if (timer !== undefined || document.hidden) return;
+      pullData()
+      timer = setInterval(pullData, 3000)
+    }
+
+    const stop = () => {
+      if (timer === undefined) return;
+      clearInterval(timer)
+      timer = undefined
+    }
+
+    const onVisibilityChange = () => document.hidden ? stop() : start()
+
+    start()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [tab?.id, active])
 
   return <div className='relative h-full flex flex-col'>
     <div className="absolute right-1 z-10">

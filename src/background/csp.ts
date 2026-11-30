@@ -17,6 +17,45 @@ const records = new Map<string, CspRecord>()
 
 const makeKey = (tabId: number, frameId: number) => `${tabId}:${frameId}`
 
+/*
+ * 批量写入 storage.session：页面含大量子框架（广告、嵌入组件）时，逐条写入会为每个框架响应触发一次存储 IO
+ * 内存中的 records 始终是最新值，storage.session 只用于 Service Worker 被回收后恢复
+ */
+const pendingSet: Record<string, CspRecord> = {}
+const pendingRemove = new Set<string>()
+let flushTimer: ReturnType<typeof setTimeout> | undefined
+
+const flushSession = () => {
+  flushTimer = undefined
+  const removes = [...pendingRemove]
+  pendingRemove.clear()
+  const sets: Record<string, CspRecord> = {}
+  for (const k of Object.keys(pendingSet)) {
+    sets[k] = pendingSet[k]
+    delete pendingSet[k]
+  }
+  if (removes.length > 0) chrome.storage.session.remove(removes).catch(() => { })
+  if (Object.keys(sets).length > 0) chrome.storage.session.set(sets).catch(() => { })
+}
+
+const scheduleFlush = () => {
+  if (flushTimer === undefined) flushTimer = setTimeout(flushSession, 100)
+}
+
+const persistSet = (sessionKey: string, record: CspRecord) => {
+  pendingRemove.delete(sessionKey)
+  pendingSet[sessionKey] = record
+  scheduleFlush()
+}
+
+const persistRemove = (sessionKeys: string[]) => {
+  for (const k of sessionKeys) {
+    delete pendingSet[k]
+    pendingRemove.add(k)
+  }
+  scheduleFlush()
+}
+
 /**
  * 记录文档响应头中的 CSP 与 Accept-CH（只读，不修改响应）
  */
@@ -56,12 +95,12 @@ export const watchCsp = () => {
         }
       }
       if (staleSessionKeys.length > 0) {
-        chrome.storage.session.remove(staleSessionKeys).catch(() => { })
+        persistRemove(staleSessionKeys)
       }
     }
 
     records.set(key, record)
-    chrome.storage.session.set({ [SESSION_PREFIX + key]: record }).catch(() => { })
+    persistSet(SESSION_PREFIX + key, record)
   }, { urls: ['<all_urls>'], types: ['main_frame', 'sub_frame'] }, ['responseHeaders'])
 
   chrome.tabs.onRemoved.addListener((tabId) => {
@@ -74,7 +113,7 @@ export const watchCsp = () => {
       }
     }
     if (sessionKeys.length > 0) {
-      chrome.storage.session.remove(sessionKeys).catch(() => { })
+      persistRemove(sessionKeys)
     }
   })
 }

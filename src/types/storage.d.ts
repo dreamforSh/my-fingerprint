@@ -48,7 +48,12 @@ type LocalStorageConfig = {
       blocklist: string[]
     }
     cloudflare: {
-      enable: boolean  // 在 Cloudflare 验证页/Turnstile 组件上跳过注入，避免误伤真人验证
+      enable: boolean  // 在 Turnstile 组件（challenges.cloudflare.com）上跳过注入，避免误伤真人验证
+      /**
+       * 是否同时信任站点自身域名下的验证页信号（URL 路径、Server-Timing、页面 DOM、同源 /cdn-cgi/challenge-platform/ 脚本）
+       * 这些信号均可由站点伪造，开启后站点能借此关闭防护，因此默认关闭
+       */
+      sitePages?: boolean
     }
   }
   // 输入

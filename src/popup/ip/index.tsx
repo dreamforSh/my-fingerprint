@@ -82,19 +82,24 @@ const DnsLeakSection = () => {
   const [result, setResult] = useState<DnsLeakResult | undefined>(loadDnsResult)
 
   const {
-    api: checkDns,
+    api: dnsCheckApi,
     isPending,
   } = useAsyncApi(async () => {
     const res = await sendToBackground({
       type: 'dns.check',
     })
-    if (res) {
-      setResult(res)
-      saveDnsResult(res)
-    } else {
-      message.error(t('label.dns.fail'))
-    }
+    /* 检测失败时 background 返回 undefined */
+    if (!res) throw new Error('DNS check failed')
+    setResult(res)
+    saveDnsResult(res)
   }, [])
+
+  const checkDns = () => {
+    dnsCheckApi().catch((e) => {
+      console.warn('DNS check failed:', e)
+      message.error(t('label.dns.fail'))
+    })
+  }
 
   return <PanelSection
     icon={<SafetyCertificateOutlined />}
@@ -144,6 +149,7 @@ const DnsLeakSection = () => {
 
 export const IpModulePanel = ({ }: {}) => {
   const [t] = useTranslation()
+  const { message } = App.useApp()
   const [currentInfo, setCurrentInfo] = useState<LocalStorageConfig['input']['ipInfo']>()
 
   const { config, saveConfigAsync, reloadConfig } = useStorageStore(useShallow((s) => ({
@@ -156,38 +162,56 @@ export const IpModulePanel = ({ }: {}) => {
   const input = currentInfo ?? config?.input.ipInfo;
 
   const {
-    api: reIpInfo,
+    api: reIpInfoApi,
     isPending,
   } = useAsyncApi(async () => {
     const info = await sendToBackground({
       type: 'ip.refresh',
     })
+    /* 刷新失败时 background 返回 undefined */
+    if (!info) throw new Error('IP refresh failed')
     setCurrentInfo(info)
     await reloadConfig()
   }, [])
 
-  const changeEnable = async (checked: boolean) => {
+  const reIpInfo = () => {
+    reIpInfoApi().catch((e) => {
+      console.warn('IP refresh failed:', e)
+      message.error(t('label.ip.refresh-fail'))
+    })
+  }
+
+  /* 与后台通信失败（如扩展刚更新、后台重启）时提示，而不是留下未处理的 Promise 拒绝 */
+  const withErrorTip = async (fn: () => Promise<void>) => {
+    try {
+      await fn()
+    } catch (e: any) {
+      message.error(e?.message ?? String(e))
+    }
+  }
+
+  const changeEnable = (checked: boolean) => withErrorTip(async () => {
     if (!action) return;
     action.enable = checked;
     if (!checked) setCurrentInfo(undefined)
     await saveConfigAsync();
     await reloadConfig();
-  }
+  })
 
-  const changeOption = async (key: 'enableLanguages' | 'enableTimezone', checked: boolean) => {
+  const changeOption = (key: 'enableLanguages' | 'enableTimezone', checked: boolean) => withErrorTip(async () => {
     if (!action || action[key] === checked) return;
     action[key] = checked
     await saveConfigAsync();
     await reloadConfig();
-  }
+  })
 
-  const changeInterval = async (val: number | null) => {
+  const changeInterval = (val: number | null) => withErrorTip(async () => {
     if (!action) return;
     const next = Math.max(1, Math.floor(val ?? 5))
     if (action.intervalMin === next) return;
     action.intervalMin = next
     await saveConfigAsync();
-  }
+  })
 
   return config && action ? <div key={String(!!config)} className="h-full overflow-y-auto no-scrollbar flex flex-col gap-3 pb-1">
 

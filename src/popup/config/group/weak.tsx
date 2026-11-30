@@ -1,11 +1,10 @@
-import { memo, useEffect, useState } from "react"
+import { memo, useEffect, useMemo, useState } from "react"
 import { useStorageStore } from "@/popup/stores/storage"
 import { HookType } from '@/types/enum'
 import { Input, InputNumber, Select, Spin } from "antd"
 import { LoadingOutlined } from '@ant-design/icons'
 import TimeZoneConfigItem, { getCurrentTimeZone } from "../special/timezone"
 import { getBrowserInfo } from "@/utils/browser"
-import { useShallow } from "zustand/shallow"
 import ClientHintsConfigItem, { getCurrentClientHints } from "../special/client-hints"
 import GPUInfoConfigItem, { getCurrentGpuInfo } from "../special/gpu-info"
 import { HookModeProvider } from "../context"
@@ -73,15 +72,12 @@ const ListInput = ({ value, fallback, onChange }: {
 }
 
 export const WeakFpConfigGroup = memo(() => {
-  const { config } = useStorageStore(useShallow((s) => ({
-    config: s.config,
-    version: s.version,
-  })))
-  const fp = config?.fp
+  /* 只在指纹配置整体被替换时重渲染，各项的修改由 HookModeProvider 自行订阅 */
+  const fp = useStorageStore((s) => s.config?.fp)
 
-  const defaultLanguages = [...navigator.languages]
+  const defaultLanguages = useMemo(() => [...navigator.languages], [])
 
-  return fp ? <div key={String(!!config)}>
+  return fp ? <div>
     {/* timezone */}
     <HookModeProvider obj={fp.other} name='timezone'>
       <HookModeCard isDescArray enableMode={() => ({ type: HookType.value, value: getCurrentTimeZone() })}>

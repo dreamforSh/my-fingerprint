@@ -10,7 +10,6 @@ const logger = logManager.createLogger(__LOG_PREFIX_FILE_PATH__);
 const alarmName = "ip-auto-config"
 const fetchIntervalMs = 1000
 let lastAt = 0
-let isInternalIpUpdate = false
 
 /**
  * 同步定时任务周期
@@ -34,9 +33,6 @@ const syncAlarm = async (action?: LocalStorageConfig['action']['ipInfo']) => {
  * 处理 ipInfo 配置
  */
 export const reIpInfoAlarm = async (prev?: DeepPartial<LocalStorage>, next?: DeepPartial<LocalStorage>) => {
-  /* 由 reIpInfo 内部写回配置触发的通知直接跳过，避免循环触发 */
-  if (isInternalIpUpdate) return;
-
   if (prev && next) {
     const pinfo = prev.config?.action?.ipInfo
     const ninfo = next.config?.action?.ipInfo
@@ -144,19 +140,14 @@ export const reIpInfo = sharedAsync(async (force = false): Promise<LocalStorageC
     const now = Date.now();
     if (!force && now - lastAt <= fetchIntervalMs && ipInfoInput) {
       /* 若仅切换子开关（如 enableLanguages / enableTimezone），仍立即用缓存的 ipInfo 同步指纹项 */
-      isInternalIpUpdate = true
-      try {
-        await updateContext({
-          config: {
-            fp: {
-              ...makeNavigatorConfig(storage, ipInfoInput.languages),
-              ...makeTimezoneConfig(storage, ipInfoInput.timezone || undefined, ipInfoInput.languages),
-            },
-          }
-        })
-      } finally {
-        isInternalIpUpdate = false
-      }
+      await updateContext({
+        config: {
+          fp: {
+            ...makeNavigatorConfig(storage, ipInfoInput.languages),
+            ...makeTimezoneConfig(storage, ipInfoInput.timezone || undefined, ipInfoInput.languages),
+          },
+        }
+      }, { internal: true })
       return ipInfoInput;
     }
     lastAt = now;
@@ -193,22 +184,17 @@ export const reIpInfo = sharedAsync(async (force = false): Promise<LocalStorageC
       createdAt: Date.now(),
     }
 
-    isInternalIpUpdate = true
-    try {
-      await updateContext({
-        config: {
-          fp: {
-            ...makeNavigatorConfig(storage, languages),
-            ...makeTimezoneConfig(storage, timezone, languages),
-          },
-          input: {
-            ipInfo,
-          },
-        }
-      })
-    } finally {
-      isInternalIpUpdate = false
-    }
+    await updateContext({
+      config: {
+        fp: {
+          ...makeNavigatorConfig(storage, languages),
+          ...makeTimezoneConfig(storage, timezone, languages),
+        },
+        input: {
+          ipInfo,
+        },
+      }
+    }, { internal: true })
 
     logger.info("ReIpInfo Enable")
 
@@ -221,19 +207,14 @@ export const reIpInfo = sharedAsync(async (force = false): Promise<LocalStorageC
     }
 
     if (ipInfoInput || Object.keys(nextFp).length > 0) {
-      isInternalIpUpdate = true
-      try {
-        await updateContext({
-          config: {
-            fp: nextFp,
-            input: {
-              ipInfo: undefined,
-            },
-          }
-        })
-      } finally {
-        isInternalIpUpdate = false
-      }
+      await updateContext({
+        config: {
+          fp: nextFp,
+          input: {
+            ipInfo: undefined,
+          },
+        }
+      }, { internal: true })
     }
 
     logger.info("ReIpInfo Disable")

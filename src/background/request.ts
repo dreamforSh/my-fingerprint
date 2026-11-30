@@ -217,7 +217,7 @@ const genLanguageRules = ({ config }: LocalStorage): readonly RuleHeader[] => {
 }
 
 /**
- * Cloudflare 验证兼容：验证组件与站点 5 秒盾接口不改写请求头
+ * Cloudflare 验证兼容：验证组件（及开启 sitePages 时站点的 5 秒盾接口）不改写请求头
  * 组件与验证页内不注入脚本，若请求头仍被改写，User-Agent / Client Hints / Accept-Language
  * 会与页面内的 navigator 不一致，导致验证循环失败（如 Turnstile 300010）
  * allow 规则优先级最高（priority: 3），使改写规则对这些请求失效
@@ -228,7 +228,7 @@ const genCloudflareRules = (
 ): chrome.declarativeNetRequest.Rule[] => {
   if (config.action.cloudflare?.enable === false) return [];
   const action = { type: "allow" as chrome.declarativeNetRequest.RuleActionType }
-  return [
+  const rules: chrome.declarativeNetRequest.Rule[] = [
     /* 发往验证组件主机的请求（iframe 文档、组件接口） */
     {
       id: CF_REQUEST_RULE_ID,
@@ -243,14 +243,20 @@ const genCloudflareRules = (
       action,
       condition: { resourceTypes, initiatorDomains: [...CF_CHALLENGE_HOSTS] },
     },
-    /* 站点自身域名下的 Cloudflare 验证平台脚本与回传接口（5 秒盾 / 内嵌 Turnstile） */
-    {
+  ]
+  /*
+   * 站点自身域名下的 Cloudflare 验证平台脚本与回传接口（5 秒盾 / 内嵌 Turnstile）
+   * 该路径任何站点都能自行提供，放行会让站点拿到真实的 UA / Client Hints / Accept-Language，仅在用户开启 sitePages 时放行
+   */
+  if (config.action.cloudflare?.sitePages === true) {
+    rules.push({
       id: CF_PATH_RULE_ID,
       priority: 3,
       action,
       condition: { resourceTypes, urlFilter: "*/cdn-cgi/challenge-platform/*" },
-    },
-  ]
+    })
+  }
+  return rules
 }
 
 /**

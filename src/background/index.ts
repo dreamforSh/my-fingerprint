@@ -1,4 +1,7 @@
-import { getLocalStorage, importContext, initLocalStorage, updateContext } from "./storage";
+import {
+  getLocalStorage, importContext, initLocalStorage, sanitizeExternalConfig, sanitizeExternalPolicies, sanitizeExternalProfiles,
+  updateContext,
+} from "./storage";
 import { removeBadge, setBadgeContent, setBadgeWhitelist } from "./badge";
 import { ensureFastInject, hasUserScripts, injectScript, reRegisterScript } from './script';
 import { existParentDomain, tryUrl } from "@/utils/base";
@@ -8,30 +11,39 @@ import { removeBrowsingData } from "./browsing-data";
 import { reIpInfo, reIpInfoAlarm } from "./ip-info";
 import { checkDnsLeak } from "./dns-leak";
 import { getCsp, getCspSync, watchCsp } from "./csp";
+import { timeoutSignal } from "@/utils/net";
 
 watchCsp()
 
 const logger = logManager.createLogger(__LOG_PREFIX_FILE_PATH__);
 
-let newVersion: string | undefined
+const VERSION_CACHE_KEY = 'version:latest'
+const VERSION_CACHE_TTL = 6 * 60 * 60 * 1000
 
 /**
  * 获取最新版本号
+ * 结果缓存在 storage.session 中（Service Worker 被回收后仍有效），避免每次打开弹窗都请求 GitHub API 触发限流
  */
-const getNewVersion = async () => {
-  if (newVersion) {
-    return newVersion
-  }
-  const res = await fetch('https://api.github.com/repos/dreamforSh/my-fingerprint/releases/latest')
+const getNewVersion = async (): Promise<string | undefined> => {
+  try {
+    const cached = (await chrome.storage.session.get(VERSION_CACHE_KEY))[VERSION_CACHE_KEY]
+    if (cached && typeof cached.version === 'string' && Date.now() - cached.at < VERSION_CACHE_TTL) {
+      return cached.version
+    }
+  } catch (_) { }
+
+  const res = await fetch('https://api.github.com/repos/dreamforSh/my-fingerprint/releases/latest', {
+    signal: timeoutSignal(),
+  })
   if (!res.ok) {
     throw new Error(res.statusText || `HTTP ${res.status}`)
   }
   const data = await res.json()
-  if (typeof data?.tag_name === 'string' && data.tag_name) {
-    newVersion = data.tag_name
-    logger.info('getNewVersion fetched version:', newVersion)
-  }
-  return newVersion
+  if (typeof data?.tag_name !== 'string' || !data.tag_name) return undefined
+  const version: string = data.tag_name
+  logger.info('getNewVersion fetched version:', version)
+  chrome.storage.session.set({ [VERSION_CACHE_KEY]: { version, at: Date.now() } }).catch(() => { })
+  return version
 }
 
 /**
@@ -39,7 +51,10 @@ const getNewVersion = async () => {
  */
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === "install" || reason === "update") {
-    initLocalStorage()
+    /* 扩展更新时定时任务可能被清除，需要重新同步 IP 自动配置的定时器 */
+    initLocalStorage().then(() => reIpInfoAlarm()).catch((e) => {
+      logger.warn('onInstalled init failed:', e)
+    })
   }
 });
 
@@ -47,8 +62,8 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
  * 重启浏览器触发
  */
 chrome.runtime.onStartup.addListener(() => {
-  initLocalStorage().then(() => {
-    reIpInfoAlarm()
+  initLocalStorage().then(() => reIpInfoAlarm()).catch((e) => {
+    logger.warn('onStartup init failed:', e)
   })
 });
 
@@ -74,6 +89,12 @@ chrome.runtime.onMessage.addListener(((msg, sender, sendResponse) => {
           ok: true,
           storage,
         })
+      }).catch((e) => {
+        logger.warn('storage.import failed:', e)
+        sendResponse<'storage.import'>({
+          ok: false,
+          message: e?.message ?? String(e),
+        })
       })
       return true
     }
@@ -86,19 +107,40 @@ chrome.runtime.onMessage.addListener(((msg, sender, sendResponse) => {
       return true
     }
     case 'config.set': {
-      updateContext({ config: msg.config }).finally(() => {
+      /* 弹窗只发送变化的字段；按默认配置的结构过滤，异常值不会写入存储 */
+      const config = sanitizeExternalConfig(msg.config)
+      if (!config) {
+        sendResponse<'config.set'>(undefined)
+        return false
+      }
+      updateContext({ config }).catch((e) => {
+        logger.warn('config.set failed:', e)
+      }).finally(() => {
         sendResponse<'config.set'>(undefined)
       })
       return true
     }
     case 'policies.set': {
-      updateContext({ policies: msg.policies }).finally(() => {
+      const policies = sanitizeExternalPolicies(msg.policies)
+      if (!policies) {
+        sendResponse<'policies.set'>(undefined)
+        return false
+      }
+      updateContext({ policies }).catch((e) => {
+        logger.warn('policies.set failed:', e)
+      }).finally(() => {
         sendResponse<'policies.set'>(undefined)
       })
       return true
     }
     case 'profiles.set': {
-      updateContext({ profiles: msg.profiles }).finally(() => {
+      if (!Array.isArray(msg.profiles)) {
+        sendResponse<'profiles.set'>(undefined)
+        return false
+      }
+      updateContext({ profiles: sanitizeExternalProfiles(msg.profiles) }).catch((e) => {
+        logger.warn('profiles.set failed:', e)
+      }).finally(() => {
         sendResponse<'profiles.set'>(undefined)
       })
       return true
@@ -166,6 +208,9 @@ chrome.runtime.onMessage.addListener(((msg, sender, sendResponse) => {
           ...csp,
           channelId: ctx?.storage?.channel?.id,
         })
+      }).catch(() => {
+        /* 未知时按限制处理：不把 URL Worker 换成 blob Worker */
+        sendResponse<'csp.get'>({ known: false, restrictive: true })
       })
       return true
     }
@@ -248,6 +293,6 @@ chrome.permissions.onAdded.addListener((perms) => {
  */
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'ip-auto-config') {
-    reIpInfo()
+    reIpInfo().catch((e) => logger.warn('ip-auto-config failed:', e))
   }
 })

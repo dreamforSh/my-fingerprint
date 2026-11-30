@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/shallow";
 import { useStorageStore } from "../stores/storage";
 import VariablePopconfirm from "@/components/feedback/var-popconfirm";
-import { checkPermission, requestPermission } from "@/utils/browser";
+import { requestPermission } from "@/utils/browser";
 
 export type MoreConfigViewProps = {
   className?: string
@@ -71,9 +71,15 @@ export const MoreConfigView = ({ className }: MoreConfigViewProps) => {
     }
   }
 
+  /*
+   * 剪贴板权限必须在点击处理中第一时间同步请求（Firefox 要求在用户手势内调用 permissions.request，先 await 检查会被拒绝）
+   * 已授权时 request 直接返回 true，不会弹窗
+   */
   const clipboardExport = async () => {
-    if (await checkPermission('clipboardWrite') === 'off') {
-      await requestPermission('clipboardWrite')
+    const granted = await requestPermission('clipboardWrite')
+    if (!granted) {
+      message.error(`${t('tip.config.export-fail')}: ${t('tip.permission.denied')}`)
+      return;
     }
 
     await navigator.clipboard.writeText(getExportJson())
@@ -82,8 +88,10 @@ export const MoreConfigView = ({ className }: MoreConfigViewProps) => {
   }
 
   const clipboardImport = async () => {
-    if (await checkPermission('clipboardRead') === 'off') {
-      await requestPermission('clipboardRead')
+    const granted = await requestPermission('clipboardRead')
+    if (!granted) {
+      message.error(`${t('tip.config.import-fail')}: ${t('tip.permission.denied')}`)
+      return;
     }
 
     await navigator.clipboard.readText()

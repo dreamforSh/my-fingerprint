@@ -3,7 +3,7 @@ import { sendToBackground } from "@/utils/message"
 import { App, Button, Popconfirm } from "antd"
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { checkPermission, requestPermission } from "@/utils/browser"
+import { requestPermission } from "@/utils/browser"
 import { getCurrentTab } from "@/utils/tabs"
 
 type SiteCleanupScope = Extract<BackgroundMessage.ParamByType<'site.cleanup'>['scope'], string>
@@ -23,34 +23,42 @@ export const SiteCleanupView = () => {
       } else {
         setIsInvalid(true)
       }
-    })
+    }).catch(() => setIsInvalid(true))
   }, [])
 
   const handleCleanup = async (scope: SiteCleanupScope) => {
     if (!url) return;
 
-    if (await checkPermission('browsingData') === 'off') {
-      const granted = await requestPermission('browsingData')
-      if (!granted) return;
+    /*
+     * 必须在点击处理中第一时间同步调用 permissions.request（Firefox 要求在用户手势内调用，先 await 检查会被拒绝）
+     * 已授权时直接返回 true，不会弹窗
+     */
+    const granted = await requestPermission('browsingData')
+    if (!granted) {
+      message.error(t('tip.permission.denied'))
+      return;
     }
 
+    const failText = t(`tip.site-cleanup.scope-${scope}-fail`)
     setIsPending(true)
-    const result = await sendToBackground({
-      type: 'site.cleanup',
-      scope,
-      urls: [url.origin],
-    }).finally(() => {
-      setIsPending(false)
-    })
+    try {
+      const result = await sendToBackground({
+        type: 'site.cleanup',
+        scope,
+        urls: [url.origin],
+      })
 
-    if (result.ok) {
-      message.success(t(`tip.site-cleanup.scope-${scope}-ok`))
-    } else {
-      if (result.messageKey) {
-        message.error(`${t(`tip.site-cleanup.scope-${scope}-fail`)}: ${t(result.messageKey)}`)
+      if (result?.ok) {
+        message.success(t(`tip.site-cleanup.scope-${scope}-ok`))
+      } else if (result?.messageKey) {
+        message.error(`${failText}: ${t(result.messageKey)}`)
       } else {
-        message.error(`${t(`tip.site-cleanup.scope-${scope}-fail`)}: ${result.message}`)
+        message.error(`${failText}: ${result?.message}`)
       }
+    } catch (e: any) {
+      message.error(`${failText}: ${e?.message ?? e}`)
+    } finally {
+      setIsPending(false)
     }
   }
 

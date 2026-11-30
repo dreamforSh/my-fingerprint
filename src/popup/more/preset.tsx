@@ -8,6 +8,8 @@ import { useStorageStore } from "../stores/storage"
 import { useI18n } from "@/utils/hooks"
 import { HookType } from "@/types/enum"
 import { cn } from "@/utils/style"
+import { FETCH_TIMEOUT, fetchErrorText } from "./fetch"
+import { timeoutSignal } from "@/utils/net"
 
 type PresetItem = {
   file: string
@@ -17,8 +19,8 @@ type PresetItem = {
 
 const getLocalPresets = sharedAsync(async () => {
   const url = chrome.runtime.getURL('presets/index.json')
-  return await fetch(url).then(res => {
-    if (!res.ok) throw new Error(res.statusText);
+  return await fetch(url, { signal: timeoutSignal(FETCH_TIMEOUT) }).then(res => {
+    if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`);
     return res.json()
   })
 })
@@ -59,11 +61,17 @@ const PresetPanel = ({ }: {
 
   useEffect(() => {
     getLocalPresets()
-      .then(v => setLocalPresets(Array.isArray(v.presets) ? v.presets : []))
-      .catch(() => setLocalPresets([]));
+      .then(v => setLocalPresets(Array.isArray(v?.presets) ? v.presets : []))
+      .catch((e) => {
+        setLocalPresets([])
+        message.error(`${t('preset.list-fail', { source: t('g.local') })}: ${fetchErrorText(e)}`)
+      });
     getOnlinePresets()
-      .then(v => setOnlinePresets(Array.isArray(v.presets) ? v.presets : []))
-      .catch(() => setOnlinePresets([]));
+      .then(v => setOnlinePresets(Array.isArray(v?.presets) ? v.presets : []))
+      .catch((e) => {
+        setOnlinePresets([])
+        message.error(`${t('preset.list-fail', { source: t('g.online') })}: ${fetchErrorText(e)}`)
+      });
   }, [])
 
   // 默认选中第一个自定义预设或第一个本地预设
@@ -238,7 +246,10 @@ const PresetPanel = ({ }: {
               onApply={() => handleApplyCustomProfile(selectedCustomProfile.id, selectedCustomProfile.name)}
               onOverwrite={() => handleOverwriteCustomProfile(selectedCustomProfile.id, selectedCustomProfile.name)}
               onDelete={() => handleDeleteCustomProfile(selectedCustomProfile.id)}
-              onRename={(newName) => renameProfile(selectedCustomProfile.id, newName)}
+              onRename={(newName) => {
+                renameProfile(selectedCustomProfile.id, newName)
+                  .catch((e: any) => message.error(e?.message ?? 'Rename failed'))
+              }}
             />
           ) : infoProps ? (
             <PresetInfoView {...infoProps} onApply={onApplyStaticPreset} />
@@ -471,6 +482,7 @@ const PresetInfoView = ({ mode, item, onApply }: {
   onApply?: (preset: DeepPartial<LocalStorage>) => void
 }) => {
   const { t, asLang } = useI18n()
+  const { message } = App.useApp()
 
   const [isLoading, setIsLoading] = useState(false)
   const [preset, setPreset] = useState<DeepPartial<LocalStorage>>()
@@ -490,16 +502,44 @@ const PresetInfoView = ({ mode, item, onApply }: {
       return;
     };
 
+    /*
+     * 切换预设或卸载时中止上一次请求，并丢弃其结果，
+     * 避免较慢的旧请求覆盖当前选中预设的内容（导致“应用”导入错误的预设）
+     */
+    const controller = new AbortController()
+    let isStale = false
+    let isTimeout = false
+    const timer = setTimeout(() => {
+      isTimeout = true
+      controller.abort()
+    }, FETCH_TIMEOUT)
+
     setIsLoading(true)
     setPreset(undefined)
-    fetch(url)
+    fetch(url, { signal: controller.signal })
       .then(res => {
-        if (!res.ok) throw new Error(res.statusText);
+        if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`);
         return res.json()
       })
-      .then(setPreset)
-      .catch(() => setPreset(undefined))
-      .finally(() => setIsLoading(false))
+      .then((data) => {
+        if (isStale) return;
+        setPreset(data && typeof data === 'object' ? data : undefined)
+      })
+      .catch((e) => {
+        if (isStale) return;
+        setPreset(undefined)
+        message.error(`${t('preset.load-fail')}: ${isTimeout ? t('tip.action.timeout') : fetchErrorText(e)}`)
+      })
+      .finally(() => {
+        clearTimeout(timer)
+        if (!isStale) setIsLoading(false)
+      })
+
+    return () => {
+      isStale = true
+      clearTimeout(timer)
+      controller.abort()
+    }
   }, [mode, item])
 
   return isLoading ?

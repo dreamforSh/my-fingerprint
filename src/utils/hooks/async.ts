@@ -11,6 +11,10 @@ export const useDebounceCallback = function <T extends (...args: any) => any>(ca
   return useCallback(debounce(callback, wait), deps ?? [])
 }
 
+/**
+ * 异步操作：记录进行状态与最近一次错误
+ * 出错时 api() 会继续抛出错误，调用方需自行 catch（如提示 message.error）
+ */
 export const useAsyncApi = <R, E = unknown>(
   func: () => Promise<R>,
   deps: React.DependencyList
@@ -20,9 +24,15 @@ export const useAsyncApi = <R, E = unknown>(
 
   const api = useCallback(sharedAsync(async () => {
     setIsPending(true)
-    return func()
-      .catch(setError)
-      .finally(() => setIsPending(false))
+    setError(undefined)
+    try {
+      return await func()
+    } catch (e) {
+      setError(e as E)
+      throw e
+    } finally {
+      setIsPending(false)
+    }
   }), deps);
 
   return { api, isPending, error }

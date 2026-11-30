@@ -162,12 +162,17 @@ let ownFile: string | null | undefined
 let pageOrigin: string | undefined
 let callerCheckReady = false
 let cloudflareEnabled = true
+let sitePagesEnabled = false
+/** 本窗口是否加载过 Cloudflare 验证脚本：未加载时调用方不可能是它，不必捕获调用栈 */
+let cfScriptSeen = false
 
 /**
  * 同步 Cloudflare 兼容开关状态（关闭时跳过全部验证脚本豁免与栈回溯）
+ * @param sitePages 是否信任站点自身域名下的验证脚本（同源 /cdn-cgi/challenge-platform/），该路径可由站点伪造，默认不信任
  */
-export const setCloudflareEnabled = (enabled: boolean) => {
+export const setCloudflareEnabled = (enabled: boolean, sitePages = false) => {
   cloudflareEnabled = enabled
+  sitePagesEnabled = enabled && sitePages
 }
 
 const collectSites = (_: unknown, sites: CallSite[]) => sites
@@ -248,6 +253,21 @@ const initCallerCheck = () => {
 initCallerCheck()
 
 /**
+ * 页面中出现了脚本元素（由 DOM 变化监听调用）：地址是 Cloudflare 验证脚本时，之后才开始识别调用方
+ * 脚本元素插入后要等网络加载完才执行，变化监听的微任务先于执行，不会漏掉第一次调用
+ * @returns 是否已出现过验证脚本（为 true 后调用方可不再检查）
+ */
+export const noteScriptUrl = (url?: string | null, origin?: string): boolean => {
+  if (!cfScriptSeen && url && isCloudflareScriptUrl(url, sitePagesEnabled ? (origin ?? pageOrigin) : undefined)) {
+    cfScriptSeen = true
+  }
+  return cfScriptSeen
+}
+
+/** 选取可能是验证脚本的元素（再由 isCloudflareScriptUrl 精确判断） */
+export const CF_SCRIPT_SELECTOR = 'script[src*="challenges.cloudflare.com" i],script[src*="/cdn-cgi/challenge-platform/"]'
+
+/**
  * 直接调用被钩取接口的脚本是否是 Cloudflare 验证脚本
  * 涵盖嵌入式 Turnstile (api.js)、5秒盾脚本 (/cdn-cgi/challenge-platform/) 等
  *
@@ -256,7 +276,8 @@ initCallerCheck()
  * - eval / new Function 生成的代码一律视为页面代码
  */
 export const isCloudflareCaller = (): boolean => {
-  if (!cloudflareEnabled || !callerCheckReady) return false
+  /* 页面没有加载验证脚本时直接返回：避免在 measureText、offsetWidth 等高频接口上每次都捕获调用栈 */
+  if (!cfScriptSeen || !cloudflareEnabled || !callerCheckReady) return false
   try {
     const sites = captureSites()
     if (!sites) return false
@@ -265,7 +286,7 @@ export const isCloudflareCaller = (): boolean => {
       if (apply(siteIsEval!, site, [])) return false
       const file = apply(siteGetFileName!, site, [])
       if (!file || file === ownFile) continue
-      return isCloudflareScriptUrl(file, pageOrigin)
+      return isCloudflareScriptUrl(file, sitePagesEnabled ? pageOrigin : undefined)
     }
   } catch (_) { }
   return false
@@ -275,9 +296,11 @@ export const isCloudflareCaller = (): boolean => {
  * 当前窗口是否处于 Cloudflare 验证上下文
  * - 验证组件自身，以及其中的 about:blank / blob 子框架（hostname 为空，需要看 origin）
  * - 验证组件的后代框架
- * - 站点域名下的人机验证页（Server-Timing、URL 路径或特征 DOM）
+ * - 站点域名下的人机验证页（Server-Timing、URL 路径或特征 DOM）：这些信号都由站点控制，
+ *   任何站点都能借此关闭防护，因此仅在 sitePages 开启时才信任
+ * @param sitePages 是否信任站点自身域名下的验证页信号
  */
-export const isCloudflareChallengeContext = (win: ChallengeWindow): boolean => {
+export const isCloudflareChallengeContext = (win: ChallengeWindow, sitePages = false): boolean => {
   try {
     if (isCloudflareChallengeHost(win.location?.hostname)) return true
     if (isCloudflareChallengeOrigin(win.origin)) return true
@@ -287,6 +310,8 @@ export const isCloudflareChallengeContext = (win: ChallengeWindow): boolean => {
         if (isCloudflareChallengeOrigin(ancestors[i])) return true
       }
     }
+
+    if (!sitePages) return false
 
     const pathname = win.location?.pathname
     if (typeof pathname === 'string' && (includes(pathname, CF_SCRIPT_PATH) || includes(pathname, '/turnstile/'))) {

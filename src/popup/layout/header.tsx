@@ -17,18 +17,21 @@ export const PopupHeader = () => {
 
   const manifest = useMemo(() => chrome.runtime.getManifest(), [])
 
-  const { config, saveConfig } = useStorageStore(useShallow((s) => ({
-    version: s.version,
+  /* 只订阅开关状态，其余配置项的修改不会触发重渲染 */
+  const { config, isEnabled, saveConfig } = useStorageStore(useShallow((s) => ({
     config: s.config,
+    isEnabled: !!s.config?.enable,
     saveConfig: s.saveConfig,
   })))
 
   useEffect(() => {
-    sendToBackground({ type: 'version.latest' }).then((v) => v && setLatest(v))
+    /* 版本检查失败不影响使用，忽略即可 */
+    sendToBackground({ type: 'version.latest' })
+      .then((v) => v && setLatest(v))
+      .catch((e) => console.warn('Check latest version failed:', e))
   }, [])
 
   const hasNewVersion = !!latest && compareVersions(manifest.version, latest) === -1
-  const isEnabled = !!config?.enable
 
   const switchEnable = () => {
     if (!config) return;

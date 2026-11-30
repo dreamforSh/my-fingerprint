@@ -32,9 +32,10 @@ function Application() {
 
   const [messageApi, contextHolder] = message.useMessage();
 
-  const { config, loadStorage } = useStorageStore(useShallow((s) => ({
-    version: s.version,
-    config: s.config,
+  /* 只订阅根组件实际用到的派生值，避免每次配置修改（version 递增）都重渲染整个弹窗 */
+  const { isShowConfigBadge, logLevel, loadStorage } = useStorageStore(useShallow((s) => ({
+    isShowConfigBadge: !!s.config && !s.config.action?.fastInject,
+    logLevel: s.config?.prefs?.logLevel,
     loadStorage: s.loadStorage,
   })))
 
@@ -43,26 +44,27 @@ function Application() {
     setActiveKey: s.setTab,
   })))
 
-  const isShowConfigBadge = !!config && !config.action.fastInject;
+  const currentKey = TAB_KEYS.includes(activeKey) ? activeKey : TAB_KEYS[0]
 
   useEffect(() => {
     loadStorage();
-    chrome.tabs.query({ active: true, currentWindow: true }).then(tabs => setTab(tabs[0]))
+    chrome.tabs.query({ active: true, currentWindow: true })
+      .then(tabs => setTab(tabs[0]))
+      .catch((e) => console.warn('Query active tab failed:', e))
   }, [])
 
   useEffect(() => {
-    const level = config?.prefs?.logLevel;
-    if (level) {
-      logManager.setLevel(level);
+    if (logLevel) {
+      logManager.setLevel(logLevel);
     }
-  }, [config?.prefs?.logLevel])
+  }, [logLevel])
 
   const tabItems: TabsProps['items'] = [
     {
       key: 'record',
       icon: <EyeOutlined />,
       label: t('nav.record'),
-      children: <NoticePanel tab={tab} />,
+      children: <NoticePanel tab={tab} active={currentKey === 'record'} />,
     },
     {
       key: 'config',
@@ -107,7 +109,7 @@ function Application() {
         )}
         size='small'
         tabBarGutter={0}
-        activeKey={TAB_KEYS.includes(activeKey) ? activeKey : TAB_KEYS[0]}
+        activeKey={currentKey}
         onChange={setActiveKey}
         items={tabItems} />
 

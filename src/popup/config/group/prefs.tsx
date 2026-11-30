@@ -37,13 +37,19 @@ const nsImportTag = ['unsupport-import']
 export const PrefsConfigGroup = memo(() => {
   const [t, i18n] = useTranslation()
 
-  const { config, saveConfig } = useStorageStore(useShallow((s) => ({
-    version: s.version,
+  /* 订阅本组实际显示的字段，其余配置项的修改不会触发重渲染 */
+  const { config, logLevel, saveConfig } = useStorageStore(useShallow((s) => ({
     config: s.config,
+    logLevel: s.config?.prefs?.logLevel,
     saveConfig: s.saveConfig,
   })))
 
-  const prefs = usePrefsStore()
+  const prefs = usePrefsStore(useShallow((s) => ({
+    language: s.language,
+    theme: s.theme,
+    setLanguage: s.setLanguage,
+    setTheme: s.setTheme,
+  })))
 
   const themeOptions = useMemo(() => [
     {
@@ -58,7 +64,7 @@ export const PrefsConfigGroup = memo(() => {
     }
   ], [i18n.language])
 
-  return config ? <div key={String(!!config)}>
+  return config ? <div>
 
     <ConfigItemY
       label={t('item.title.e-language')}
@@ -96,7 +102,7 @@ export const PrefsConfigGroup = memo(() => {
     >
       <Select
         options={LOG_LEVEL_OPTIONS}
-        value={config.prefs.logLevel}
+        value={logLevel}
         onChange={(value) => {
           config.prefs.logLevel = value
           saveConfig()

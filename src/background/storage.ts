@@ -8,6 +8,12 @@ import { setDnsPrefetchPolicy, setWebRTCPolicy } from "./privacy";
 import { domainDedup, domainMergeDedup } from "@/utils/url";
 import { reIpInfoAlarm } from "./ip-info";
 import { reActionIcon } from "./icon";
+import {
+  deepMergeConfig, isPlainObject, mergeProfiles, resolveSubscribeUrl, sanitizeConfigPatch, sanitizeProfiles,
+} from "@/utils/config";
+import { timeoutSignal } from "@/utils/net";
+
+const logger = logManager.createLogger(__LOG_PREFIX_FILE_PATH__);
 
 let mContent: LocalStorageContext | undefined
 
@@ -108,6 +114,7 @@ export const genDefaultLocalStorage = (): LocalStorage => {
         },
         cloudflare: {
           enable: true,
+          sitePages: false,
         },
       },
       input: {
@@ -130,44 +137,39 @@ export const genDefaultLocalStorage = (): LocalStorage => {
   }
 }
 
+let mTemplate: LocalStorageConfig | undefined
+
 /**
- * 合并存储, source 合并到 target
- * 会修改dst
+ * 外部配置的校验模板（默认配置的结构）
  */
-function deepMerge<T>(target: T, source: DeepPartial<T>): T {
-  if (typeof target !== "object" || target === null) return source as T;
-  if (typeof source !== "object" || source === null) return target;
+const configTemplate = () => (mTemplate ??= genDefaultLocalStorage().config)
 
-  // 如果 source 是对象且包含 type 字段，则直接替换
-  if ("type" in (source as any)) {
-    return source as T;
-  }
-
-  const result: any = Array.isArray(target) ? [...target] : { ...target };
-
-  for (const key of Object.keys(source)) {
-    const srcVal = (source as any)[key];
-    const tgtVal = (target as any)[key];
-
-    if (
-      typeof srcVal === "object" &&
-      srcVal !== null &&
-      !Array.isArray(srcVal)
-    ) {
-      // 如果子对象有 type 字段，直接替换
-      if ("type" in srcVal) {
-        result[key] = srcVal;
-      } else {
-        result[key] = deepMerge(tgtVal, srcVal);
-      }
-    } else {
-      result[key] = srcVal;
-    }
-  }
-
-  return result;
+/**
+ * 过滤来自弹窗、导入或订阅的配置补丁，丢弃未知键与类型不符的值
+ */
+export const sanitizeExternalConfig = (patch: unknown): DeepPartial<LocalStorageConfig> | undefined => {
+  const res = sanitizeConfigPatch(patch, configTemplate()) as DeepPartial<LocalStorageConfig> | undefined
+  return res && Object.keys(res).length > 0 ? res : undefined
 }
 
+/**
+ * 过滤来自弹窗或导入的自定义预设
+ */
+export const sanitizeExternalProfiles = (list: unknown): CustomProfile[] => {
+  return sanitizeProfiles(list, configTemplate()) as CustomProfile[]
+}
+
+/**
+ * 过滤来自弹窗的站点策略
+ */
+export const sanitizeExternalPolicies = (v: unknown): DeepPartial<LocalStoragePolicies> | undefined => {
+  if (!isPlainObject(v)) return undefined
+  const res: DeepPartial<LocalStoragePolicies> = {}
+  if (Array.isArray(v.whitelist)) res.whitelist = v.whitelist.filter((d: unknown) => typeof d === 'string')
+  if (Array.isArray(v.blacklist)) res.blacklist = v.blacklist.filter((d: unknown) => typeof d === 'string')
+  if (typeof v.isBlacklistMode === 'boolean') res.isBlacklistMode = v.isBlacklistMode
+  return Object.keys(res).length > 0 ? res : undefined
+}
 
 /**
  * 初始化默认配置
@@ -183,11 +185,16 @@ export const initLocalStorage = sharedAsync(async () => {
     chrome.storage.local.remove(rem)
   }
 
-  /* set */
+  /* set：已存配置同样按结构过滤，修复旧版本或错误导入写入的 null 等异常值 */
+  const _config = deepMergeConfig(_default.config, sanitizeConfigPatch(_curr.config, _default.config))
+  const _ipInfo = (_curr.config as any)?.input?.ipInfo
+  if (isPlainObject(_ipInfo) && typeof _ipInfo.ip === 'string') {
+    _config.input.ipInfo = _ipInfo as LocalStorageConfig['input']['ipInfo']
+  }
   const _storage: LocalStorage = {
     version: _default.version,
-    profiles: Array.isArray(_curr.profiles) ? _curr.profiles : [],
-    config: deepMerge(_default.config, _curr.config),
+    profiles: sanitizeProfiles(_curr.profiles, _default.config) as CustomProfile[],
+    config: _config,
     policies: {
       whitelist: domainMergeDedup(
         _curr.policies?.whitelist,
@@ -246,22 +253,26 @@ export const initLocalStorage = sharedAsync(async () => {
 export const applySubscribeStorage = async () => {
   const { storage } = await getLocalStorage();
 
-  let url = storage.config.subscribe.url.trim()
-  if (url === '') return true;
-  if (!url.includes("://")) url = chrome.runtime.getURL(url);
+  const raw = storage.config.subscribe.url.trim()
+  if (raw === '') return true;
+  const url = resolveSubscribeUrl(raw, (path) => chrome.runtime.getURL(path))
+  if (!url) {
+    logger.warn('Pull config skipped: only https:// or bundled paths are allowed:', raw)
+    return false;
+  }
 
   /* 拉取内容 */
-  const data = await fetch(url)
+  const data = await fetch(url, { cache: 'no-store', signal: timeoutSignal() })
     .then(res => {
       if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`)
-      return res.json() as Promise<DeepPartial<LocalStorage>>
+      return res.json() as Promise<unknown>
     })
-    .catch(e => console.warn('Pull config failed: ' + e))
+    .catch(e => logger.warn('Pull config failed:', e))
 
-  if (!data || typeof data !== 'object') return false;
+  if (!isPlainObject(data)) return false;
 
   /* 订阅拉取时不让远端模板覆盖用户当前填写的订阅地址 */
-  if (data.config && typeof data.config === 'object') {
+  if (isPlainObject(data.config)) {
     delete data.config.subscribe
   }
 
@@ -295,10 +306,27 @@ export const saveContextToLocalStorage = () => {
   return task
 }
 
+type UpdateOptions = {
+  /** 由后台内部（如 IP 自动配置）发起的更新，不再触发 IP 自动配置，避免循环 */
+  internal?: boolean
+}
+
+let updateQueue: Promise<unknown> = Promise.resolve()
+
 /**
  * 修改配置
+ * 合并与落盘串行执行，避免并发更新时 prev 与合并结果交错；之后的副作用（重注册脚本、IP 自动配置等）在队列外执行：
+ * IP 自动配置会再次调用 updateContext，放在队列内会互相等待
  */
-export const updateContext = async (v: DeepPartial<LocalStorage>) => {
+export const updateContext = async (v: DeepPartial<LocalStorage>, opts?: UpdateOptions) => {
+  const run = updateQueue.then(() => applyUpdate(v))
+  updateQueue = run.catch(() => { })
+  const res = await run
+  await onUpdateContext(res.prev, res.next, opts)
+  return res
+}
+
+const applyUpdate = async (v: DeepPartial<LocalStorage>) => {
   const ctx = await getLocalStorage()
   const storage = ctx.storage
 
@@ -307,7 +335,7 @@ export const updateContext = async (v: DeepPartial<LocalStorage>) => {
   await onBeforeUpdateContext(ctx, v);
 
   if (v.config) {
-    storage.config = deepMerge(storage.config, v.config)
+    storage.config = deepMergeConfig(storage.config, v.config)
   }
 
   if (v.policies) {
@@ -319,81 +347,73 @@ export const updateContext = async (v: DeepPartial<LocalStorage>) => {
       : storage.policies.blacklist
     storage.policies = {
       ...storage.policies,
-      ...v.policies,
+      ...(typeof v.policies.isBlacklistMode === 'boolean' ? { isBlacklistMode: v.policies.isBlacklistMode } : {}),
       whitelist: nextWhitelist,
       blacklist: nextBlacklist,
     }
   }
 
   if (v.profiles) {
-    storage.profiles = v.profiles as any
+    storage.profiles = v.profiles as CustomProfile[]
   }
 
-  await onUpdateContext(ctx, prev, storage)
+  await saveContextToLocalStorage()
 
   return {
     prev, next: storage,
   }
 }
 
+const stringList = (v: unknown): string[] => Array.isArray(v) ? v.filter((d) => typeof d === 'string') : []
+
 /**
- * 导入配置
+ * 导入配置（文件导入与订阅）
+ * 全部字段按默认配置的结构校验；名单与预设合并而非替换
  */
-export const importContext = async (data: DeepPartial<LocalStorage>) => {
+export const importContext = async (data: unknown) => {
   const ctx = await getLocalStorage();
   const { storage } = ctx;
-
-  let isUpdate = false;
-
-  await onBeforeUpdateContext(ctx, data);
+  if (!isPlainObject(data)) return storage;
 
   const conf = {} as DeepPartial<LocalStorage>
 
-  if (data.config) {
-    isUpdate = true
-    delete data.config.prefs;
-    delete data.config.action?.fastInject;
-    conf.config = data.config;
+  const config = sanitizeExternalConfig(data.config)
+  if (config) {
+    delete config.prefs;
+    delete config.action?.fastInject;
+    if (Object.keys(config).length > 0) conf.config = config;
   }
 
-  if (data.policies?.whitelist?.length !== 0 || (data as any)?.whitelist?.length !== 0) {
-    isUpdate = true
+  const policies = isPlainObject(data.policies) ? data.policies : {}
+  const whitelist = [...stringList(policies.whitelist), ...stringList(data.whitelist)]
+  if (whitelist.length > 0) {
     conf.policies = {
       ...conf.policies,
-      whitelist: domainMergeDedup(
-        storage.policies.whitelist,
-        data.policies?.whitelist,
-        (data as any).whitelist,
-      ),
+      whitelist: domainMergeDedup(storage.policies.whitelist, whitelist),
     }
   }
 
-  if (data.policies?.blacklist?.length !== 0 || (data as any)?.blacklist?.length !== 0) {
-    isUpdate = true
+  const blacklist = [...stringList(policies.blacklist), ...stringList(data.blacklist)]
+  if (blacklist.length > 0) {
     conf.policies = {
       ...conf.policies,
-      blacklist: domainMergeDedup(
-        storage.policies.blacklist,
-        data.policies?.blacklist,
-        (data as any).blacklist,
-      ),
+      blacklist: domainMergeDedup(storage.policies.blacklist, blacklist),
     }
   }
 
-  if (data.policies?.isBlacklistMode != null && storage.policies.isBlacklistMode !== data.policies.isBlacklistMode) {
-    isUpdate = true
+  if (typeof policies.isBlacklistMode === 'boolean' && storage.policies.isBlacklistMode !== policies.isBlacklistMode) {
     conf.policies = {
       ...conf.policies,
-      isBlacklistMode: data.policies.isBlacklistMode
+      isBlacklistMode: policies.isBlacklistMode
     }
   }
 
-  if (data.profiles && Array.isArray(data.profiles)) {
-    isUpdate = true
-    conf.profiles = data.profiles as any
+  const profiles = sanitizeExternalProfiles(data.profiles)
+  if (profiles.length > 0) {
+    conf.profiles = mergeProfiles(storage.profiles, profiles)
   }
 
-  if (isUpdate) {
+  if (Object.keys(conf).length > 0) {
     await updateContext(conf)
   }
 
@@ -450,12 +470,14 @@ const onBeforeUpdateContext = async ({ storage }: LocalStorageContext, obj: Deep
 }
 
 /**
- * 更新配置
+ * 更新配置之后执行
+ * 等待 IP 自动配置完成后再返回：弹窗开关 IP 模块后会立即重新读取配置，需要拿到联网查询后的时区与语言
  */
-const onUpdateContext = async (_: LocalStorageContext, prev?: DeepPartial<LocalStorage>, next?: DeepPartial<LocalStorage>) => {
-  await saveContextToLocalStorage()
+const onUpdateContext = async (prev: LocalStorage, next: LocalStorage, opts?: UpdateOptions) => {
   reRegisterScript()
   reRequestHeader()
-  reIpInfoAlarm(prev, next)
-  reActionIcon(next?.config?.enable !== false)
+  reActionIcon(next.config.enable !== false)
+  if (!opts?.internal) {
+    await reIpInfoAlarm(prev, next).catch((e) => logger.warn('reIpInfoAlarm failed:', e))
+  }
 }

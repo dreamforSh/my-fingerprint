@@ -1,3 +1,5 @@
+import { timeoutSignal } from "@/utils/net"
+
 export type IPData = {
   query: string
   country: string
@@ -16,7 +18,8 @@ const randomLabel = () => Array.from(
 ).join('')
 
 const fetchJson = async (url: string): Promise<any> => {
-  const res = await fetch(url, { cache: 'no-store' })
+  /* 超时中止：请求挂起时 sharedAsync 包装的刷新与检测会一直等待同一个 Promise */
+  const res = await fetch(url, { cache: 'no-store', signal: timeoutSignal(8000) })
   if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`)
   return res.json()
 }

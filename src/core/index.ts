@@ -1,13 +1,15 @@
-import { FingerprintContext } from "./core";
+import { FingerprintContext, isCfSkipped } from "./core";
 import { genRandomSeed, existParentDomain } from "@/utils/base";
 import { getBrowser } from "@/utils/equipment";
 import { logManager } from '@/utils/log';
-import { isCloudflareChallengeContext } from "./cloudflare";
 import {
   channelWinKey, derivePageSeed, initChannel, onChannelMessage, onContentEvent, postToWindow, relayNotice, sign,
   splitPayload,
 } from "./channel";
-import { apply, defineProperty, fnToString, nullObject, strSlice, stringify } from "./intrinsics";
+import {
+  apply, defineProperty, fnToString, getOwnPropertyNames, getPrototypeOf, isArray, nullObject, reflectSetPrototypeOf, strSlice,
+  stringify,
+} from "./intrinsics";
 
 const logger = logManager.createLogger(__LOG_PREFIX_FILE_PATH__);
 
@@ -66,8 +68,31 @@ const sanitizeWorkerConfig = (conf: LocalStorageConfig) => {
   return safeConf
 }
 
+const OBJECT_PROTO = Object.prototype
+
+/**
+ * 把注入参数中的普通对象改为无原型
+ * 读取不存在的属性会沿原型链落到页面可改写的 Object.prototype：页面在上面定义 getter（兼容模式下页面脚本可能先于注入运行，
+ * 快速注入模式下钩子之后的延迟读取同样如此），getter 的 this 就是注入参数或配置对象，种子与通信密钥随之泄露
+ * 数组保留原型（需要数组方法），只处理其中的元素
+ */
+const detachProto = (v: any, depth: number) => {
+  if (v == null || typeof v !== 'object' || depth > 32) return
+  if (isArray(v)) {
+    for (let i = 0; i < v.length; i++) detachProto(v[i], depth + 1)
+    return
+  }
+  if (getPrototypeOf(v) !== OBJECT_PROTO) return
+  reflectSetPrototypeOf(v, null)
+  const keys = getOwnPropertyNames(v)
+  for (let i = 0; i < keys.length; i++) detachProto(v[keys[i]], depth + 1)
+}
+
 // @ts-ignore
 const args = _args;
+try {
+  detachProto(args, 0)
+} catch (_) { }
 
 // ------------
 // script entry
@@ -87,11 +112,12 @@ const args = _args;
 
     /**
      * Cloudflare 验证兼容：验证组件（Turnstile / Challenge）会检测环境是否被篡改。
-     * 验证上下文包括 `challenges.cloudflare.com` 的 iframe（及其子框架）与站点域名下的人机验证页，
+     * 验证上下文包括 `challenges.cloudflare.com` 的 iframe（及其子框架）；站点域名下的人机验证页
+     * 只有开启 sitePages 时才识别（其信号可由站点伪造，默认不信任），
      * 在其中完全不介入（不设置全局标记、不注入钩子、不监听消息），把验证交还给浏览器与真人，
      * 同时不影响承载页面本身的指纹防护。请求头的跳过见 background/request.ts。
      */
-    if (storage.config.action.cloudflare?.enable !== false && isCloudflareChallengeContext(window)) {
+    if (isCfSkipped(storage.config, window)) {
       logger.debug('skip cloudflare challenge context:', location.href);
       return;
     }

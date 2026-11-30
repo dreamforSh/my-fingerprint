@@ -37,6 +37,8 @@ const validateTimeZone = (zone: string) => {
 
 const fetchTimezones = sharedAsync(LocalApi.timezone)
 
+const parseLocales = (text: string) => text.split(',').map((v) => v.trim()).filter(Boolean)
+
 /**
  * 当前系统时区
  */
@@ -55,20 +57,31 @@ const TimeZoneConfigItem = ({ }: {}) => {
   const [isZoneInvalid, setIsZoneInvalid] = useState(false)
   const [isLocalesInvalid, setIsLocalesInvalid] = useState(false)
 
-  const { mode, value: modeValue = {}, version, setValue } = useHookMode()
+  const { mode, value: modeValue = {}, setValue } = useHookMode()
 
   const currentTz = useMemo(getCurrentTimeZone, [])
 
   const defaultLocales = currentTz.locales.join(', ');
 
+  const locales: string[] | undefined = Array.isArray(modeValue.locales) ? modeValue.locales : undefined
+
+  /* 语言环境输入框为受控组件：保留输入中的原始文本，配置被外部替换（如切换配置档）时同步显示 */
+  const [localesText, setLocalesText] = useState(() => (locales ?? currentTz.locales).join(', '))
+
   useEffect(() => {
-    if (modeValue?.zone) {
-      setIsZoneInvalid(!validateTimeZone(modeValue.zone))
+    const next = locales ?? currentTz.locales
+    const parsed = parseLocales(localesText)
+    /* 输入框被清空时存储的是系统默认值，保留空文本以便继续输入 */
+    if (parsed.length === 0 && next.join(',') === currentTz.locales.join(',')) return;
+    if (parsed.join(',') !== next.join(',')) {
+      setLocalesText(next.join(', '))
     }
-    if (modeValue?.locales) {
-      setIsLocalesInvalid(!modeValue.locales.every(validateLocale))
-    }
-  }, [version])
+  }, [locales])
+
+  useEffect(() => {
+    setIsZoneInvalid(!!modeValue.zone && !validateTimeZone(modeValue.zone))
+    setIsLocalesInvalid(!!locales && !locales.every(validateLocale))
+  }, [modeValue.zone, locales])
 
   useEffect(() => {
     fetchTimezones()
@@ -152,16 +165,20 @@ const TimeZoneConfigItem = ({ }: {}) => {
         />
         {isZoneInvalid && <p className="text-danger-500">{t('item.sub.tz.invalid-zone')}</p>}
       </Form.Item>
-      <Form.Item key={currentOption} label={t('item.sub.tz.locales')}>
+      <Form.Item label={t('item.sub.tz.locales')}>
         <Input
           status={isLocalesInvalid ? 'error' : undefined}
           placeholder={defaultLocales}
-          defaultValue={modeValue.locales?.join?.(', ') ?? defaultLocales}
-          onChange={({ target }) => setValue({
-            ...modeValue,
-            key: undefined,
-            locales: target.value ? target.value.split(',').map((v) => v.trim()).filter(Boolean) : currentTz.locales,
-          })}
+          value={localesText}
+          onChange={({ target }) => {
+            setLocalesText(target.value)
+            const list = parseLocales(target.value)
+            setValue({
+              ...modeValue,
+              key: undefined,
+              locales: list.length ? list : currentTz.locales,
+            })
+          }}
         />
         {isLocalesInvalid && <p className="text-danger-500">{t('item.sub.tz.invalid-locales')}</p>}
       </Form.Item>

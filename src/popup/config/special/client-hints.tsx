@@ -108,7 +108,9 @@ const ClientHintsConfigItem = ({ }: {}) => {
   const { mode, value: modeValue = {}, setValue } = useHookMode()
 
   useEffect(() => {
-    getCurrentClientHints().then(info => info && setUaInfo(info));
+    getCurrentClientHints()
+      .then(info => info && setUaInfo(info))
+      .catch((e) => console.warn(e));
     fetchClientHints()
       .then((data) => {
         setLocalPreset(data)
@@ -140,14 +142,15 @@ const ClientHintsConfigItem = ({ }: {}) => {
     ].filter(v => !!v)
   }, [i18n.language, localPreset])
 
+  /* 深拷贝默认值与预设，避免之后的编辑改动到它们本身（否则“重置”会恢复成被改过的值） */
   const onChange = (v: OptionType) => {
     if (v === HookType.value) {
-      setValue({ ...uaInfo })
+      if (uaInfo) setValue(structuredClone(uaInfo))
     } else {
       const preset = localPreset?.find(item => item.key === v);
       if (preset) {
         const { title, ...rest } = preset;
-        setValue(rest)
+        setValue(structuredClone(rest))
       }
     }
   }
@@ -176,41 +179,46 @@ const ClientHintsConfigItem = ({ }: {}) => {
 const ConfigContentView = ({ defaultValues }: {
   defaultValues: ClientHintsInfo
 }) => {
-  const { value: modeValue = {}, setValue, version } = useHookMode()
+  const { value: modeValue, setValue } = useHookMode()
 
-  const resetUserAgent = () => {
-    setValue({
-      key: undefined,
-      ua: { ...defaultValues.ua },
-      uaData: modeValue.uaData,
-    })
-  }
+  /* 依赖当前值：切换预设后重置时，保留的另一半必须是当前预设的数据，而不是上一个预设的 */
+  const items = useMemo<CollapseProps['items']>(() => {
+    const current = modeValue ?? {}
 
-  const resetUserAgentData = () => {
-    setValue({
-      key: undefined,
-      ua: modeValue.ua,
-      uaData: { ...defaultValues.uaData },
-    })
-  }
+    const resetUserAgent = () => {
+      setValue({
+        ...current,
+        key: undefined,
+        ua: structuredClone(defaultValues.ua),
+      })
+    }
 
-  const items = useMemo<CollapseProps['items']>(() => [
-    {
-      key: '1',
-      label: 'UserAgent',
-      children: <UserAgentView defaultValues={defaultValues} />,
-      extra: <ResetButton onPress={resetUserAgent} />,
-    },
-    {
-      key: '2',
-      label: 'UserAgentData',
-      children: <UserAgentDataView defaultValues={defaultValues} />,
-      extra: <ResetButton onPress={resetUserAgentData} />,
-    },
-  ].map((v) => ({
-    ...v,
-    className: 'mb-2 last:mb-0 bg-default-100 !border-none !rounded [&_.ant-collapse-content]:bg-default-100',
-  })), [version]);
+    const resetUserAgentData = () => {
+      setValue({
+        ...current,
+        key: undefined,
+        uaData: structuredClone(defaultValues.uaData),
+      })
+    }
+
+    return [
+      {
+        key: '1',
+        label: 'UserAgent',
+        children: <UserAgentView defaultValues={defaultValues} />,
+        extra: <ResetButton onPress={resetUserAgent} />,
+      },
+      {
+        key: '2',
+        label: 'UserAgentData',
+        children: <UserAgentDataView defaultValues={defaultValues} />,
+        extra: <ResetButton onPress={resetUserAgentData} />,
+      },
+    ].map((v) => ({
+      ...v,
+      className: 'mb-2 last:mb-0 bg-default-100 !border-none !rounded [&_.ant-collapse-content]:bg-default-100',
+    }))
+  }, [modeValue, defaultValues, setValue]);
 
   return <div>
     <Collapse
@@ -240,17 +248,23 @@ const ResetButton = ({ onPress }: {
   </Tooltip>
 }
 
+/**
+ * 不可变更新：生成新的值对象写回配置，不修改原对象（原对象可能与默认值、预设或其他配置共享引用）
+ */
 const UserAgentView = ({ defaultValues }: {
   defaultValues: ClientHintsInfo
 }) => {
-  const { value, update: _update } = useHookMode()
+  const { value, setValue } = useHookMode()
 
   const raw = defaultValues.ua;
   const data = value?.ua;
 
-  const update = () => {
-    value.key = undefined;
-    _update();
+  const patch = (next: Partial<ClientHintsInfo['ua']>) => {
+    setValue({
+      ...value,
+      key: undefined,
+      ua: { ...value?.ua, ...next },
+    })
   }
 
   return data && <div className="grid grid-cols-[auto_1fr] gap-y-1 gap-x-2 items-center [&>label]:text-right">
@@ -258,15 +272,9 @@ const UserAgentView = ({ defaultValues }: {
     <Input
       placeholder={raw.userAgent}
       value={data.userAgent ?? raw.userAgent}
-      onChange={({ target }) => {
-        data.userAgent = target.value;
-        update();
-      }}
+      onChange={({ target }) => patch({ userAgent: target.value })}
       onBlur={() => {
-        if (!data.userAgent) {
-          data.userAgent = raw.userAgent;
-          update();
-        }
+        if (!data.userAgent) patch({ userAgent: raw.userAgent })
       }}
     />
 
@@ -274,15 +282,9 @@ const UserAgentView = ({ defaultValues }: {
     <Input
       placeholder={raw.appVersion}
       value={data.appVersion ?? raw.appVersion}
-      onChange={({ target }) => {
-        data.appVersion = target.value;
-        update();
-      }}
+      onChange={({ target }) => patch({ appVersion: target.value })}
       onBlur={() => {
-        if (!data.appVersion) {
-          data.appVersion = raw.appVersion;
-          update();
-        }
+        if (!data.appVersion) patch({ appVersion: raw.appVersion })
       }}
     />
 
@@ -290,15 +292,9 @@ const UserAgentView = ({ defaultValues }: {
     <Input
       placeholder={raw.platform}
       value={data.platform ?? raw.platform}
-      onChange={({ target }) => {
-        data.platform = target.value;
-        update();
-      }}
+      onChange={({ target }) => patch({ platform: target.value })}
       onBlur={() => {
-        if (!data.platform) {
-          data.platform = raw.platform;
-          update();
-        }
+        if (!data.platform) patch({ platform: raw.platform })
       }}
     />
   </div>
@@ -307,7 +303,7 @@ const UserAgentView = ({ defaultValues }: {
 const UserAgentDataView = ({ defaultValues }: {
   defaultValues: ClientHintsInfo
 }) => {
-  const { value, update: _update } = useHookMode()
+  const { value, setValue } = useHookMode()
 
   const raw = defaultValues.uaData;
   const data = value?.uaData;
@@ -329,9 +325,12 @@ const UserAgentDataView = ({ defaultValues }: {
     }
   }, [data?.versions])
 
-  const update = () => {
-    value.key = undefined;
-    _update();
+  const patch = (next: Partial<ClientHintsInfo['uaData']>) => {
+    setValue({
+      ...value,
+      key: undefined,
+      uaData: { ...value?.uaData, ...next },
+    })
   }
 
   return data && <div className="flex flex-col gap-1">
@@ -341,8 +340,7 @@ const UserAgentDataView = ({ defaultValues }: {
         <Checkbox
           checked={data.mobile ?? raw.mobile}
           onChange={({ target }: any) => {
-            data.mobile = target.checked;
-            update();
+            patch({ mobile: target.checked })
           }}
         />
       </div>
@@ -352,8 +350,7 @@ const UserAgentDataView = ({ defaultValues }: {
         placeholder={raw.arch}
         value={data.arch ?? raw.arch}
         onChange={({ target }) => {
-          data.arch = target.value;
-          update();
+          patch({ arch: target.value })
         }}
       />
 
@@ -362,8 +359,7 @@ const UserAgentDataView = ({ defaultValues }: {
         placeholder={raw.bitness}
         value={data.bitness ?? raw.bitness}
         onChange={({ target }) => {
-          data.bitness = target.value;
-          update();
+          patch({ bitness: target.value })
         }}
       />
 
@@ -372,8 +368,7 @@ const UserAgentDataView = ({ defaultValues }: {
         placeholder={raw.platform}
         value={data.platform ?? raw.platform}
         onChange={({ target }) => {
-          data.platform = target.value;
-          update();
+          patch({ platform: target.value })
         }}
       />
 
@@ -382,8 +377,7 @@ const UserAgentDataView = ({ defaultValues }: {
         placeholder={raw.platformVersion}
         value={data.platformVersion ?? raw.platformVersion}
         onChange={({ target }) => {
-          data.platformVersion = target.value;
-          update();
+          patch({ platformVersion: target.value })
         }}
       />
 
@@ -392,8 +386,7 @@ const UserAgentDataView = ({ defaultValues }: {
         placeholder={raw.model}
         value={data.model ?? raw.model}
         onChange={({ target }) => {
-          data.model = target.value;
-          update();
+          patch({ model: target.value })
         }}
       />
 
@@ -403,8 +396,7 @@ const UserAgentDataView = ({ defaultValues }: {
         value={formFactorsText}
         onChange={({ target }) => {
           setFormFactorsText(target.value)
-          data.formFactors = formFactorsToArr(target.value);
-          update();
+          patch({ formFactors: formFactorsToArr(target.value) })
         }}
       />
 
@@ -413,8 +405,7 @@ const UserAgentDataView = ({ defaultValues }: {
         placeholder={raw.uaFullVersion}
         value={data.uaFullVersion ?? raw.uaFullVersion}
         onChange={({ target }) => {
-          data.uaFullVersion = target.value;
-          update();
+          patch({ uaFullVersion: target.value })
         }}
       />
     </div>
@@ -431,8 +422,7 @@ const UserAgentDataView = ({ defaultValues }: {
         value={versionsText}
         onChange={({ target }) => {
           setVersionsText(target.value)
-          data.versions = versionsToArr(target.value);
-          update();
+          patch({ versions: versionsToArr(target.value) })
         }}
       />
     </div>
