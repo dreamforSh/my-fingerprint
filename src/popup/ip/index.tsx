@@ -116,7 +116,7 @@ const DnsLeakSection = () => {
       />
     </Tooltip>}
   >
-    {result ? <div className={cn('transition-opacity duration-200', isPending && 'opacity-50')}>
+    {result ? <div key={result.createdAt} className={cn('transition-opacity duration-200 animate-fade-in-up', isPending && 'opacity-50')}>
       <div
         role="status"
         className={cn(
@@ -278,7 +278,7 @@ export const IpModulePanel = ({ }: {}) => {
         />
       </Tooltip>}
     >
-      {action.enable ? <div className={cn('transition-opacity duration-200', isPending && !input && 'opacity-50')}>
+      {action.enable ? <div key={input?.createdAt ?? 'empty'} className={cn('transition-opacity duration-200 animate-fade-in-up', isPending && !input && 'opacity-50')}>
         <InfoRow label={t('label.ip.field.ip')}>{input?.ip ? <CopyableIp ip={input.ip} /> : '--'}</InfoRow>
         <InfoRow label={t('label.ip.field.countryCode')}>{input?.countryCode ?? '--'}</InfoRow>
         <InfoRow label={t('label.ip.field.timezone')}>{input?.timezone ?? '--'}</InfoRow>

@@ -27,3 +27,6 @@ dist-*/
 # Release
 dist.pem
 releases
+
+# Claude Code local preview config (machine-specific paths)
+.claude/launch.json

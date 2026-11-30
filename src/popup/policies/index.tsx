@@ -1,5 +1,5 @@
 import { useDebounceCallback } from "@/utils/hooks"
-import { Button, Input, Popconfirm, Segmented, Space, Tooltip } from "antd"
+import { Button, Input, Popconfirm, Segmented, Tooltip } from "antd"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   ClearOutlined,
@@ -14,6 +14,8 @@ import { useStorageStore } from "../stores/storage";
 import { useShallow } from "zustand/shallow";
 import { existParentDomain, existChildDomain } from "@/utils/base";
 import { normalizeDomain } from "@/utils/url";
+import { useChangeCount } from "@/utils/hooks/change";
+import { cn } from "@/utils/style";
 
 export type WhitelistProps = {
   msgApi?: MessageInstance
@@ -114,6 +116,9 @@ export const PoliciesView = (props: WhitelistProps) => {
     savePolicies()
   }
 
+  /* 数量变化时弹跳一下 */
+  const countChanges = useChangeCount(siteList.length)
+
   const emptyTip = siteList.length === 0 ?
     (isBlacklistMode ? t('label.policies.empty-inject') : t('label.policies.empty-exclude')) :
     t('tip.data.empty')
@@ -137,7 +142,7 @@ export const PoliciesView = (props: WhitelistProps) => {
           placeholder={t('label.policies.search')}
           aria-label={t('label.policies.search')}
           onChange={({ target }) => debounceSetFilterValue(target.value)} />
-        <span className="shrink-0 text-[12px] tabular-nums text-[--ant-color-text-secondary]">
+        <span key={countChanges} className={cn("shrink-0 inline-block text-[12px] tabular-nums text-[--ant-color-text-secondary]", countChanges > 0 && "animate-pop")}>
           {t('label.policies.count', { count: siteList.length })}
         </span>
         <Popconfirm title={t('tip.domain.remove-all')}
@@ -159,15 +164,16 @@ export const PoliciesView = (props: WhitelistProps) => {
         </Popconfirm>
       </div>
       {filteredList.length ?
-        <ul className="m-0 p-0 list-none overflow-y-auto no-scrollbar grow">
+        <ul className="m-0 p-1 list-none overflow-y-auto no-scrollbar grow">
           {filteredList.map((item) => <WhitelistItem key={item} item={item} filterValue={filterValue} isNew={item === recentlyAdded} onDelete={deleteItem} />)}
         </ul> :
-        <div className="grow px-6 flex flex-col items-center justify-center gap-2 text-center text-[12px] leading-[18px] text-[--ant-color-text-tertiary]">
+        <div className="grow px-6 flex flex-col items-center justify-center gap-2 text-center text-[12px] leading-[18px] text-[--ant-color-text-tertiary] animate-fade-in">
           <GlobalOutlined className="text-[28px] text-[--ant-color-text-quaternary]" />
           {emptyTip}
         </div>}
       <div className="p-2 border-0 border-t border-solid border-[--ant-color-split]">
-        <Space.Compact className="w-full">
+        {/* 输入框与按钮分开排列，四角都是圆角 */}
+        <div className="w-full flex gap-2">
           <Input value={addValue} placeholder={t('label.policies.add')}
             aria-label={t('label.policies.add')}
             onChange={({ target }) => setAddValue(target.value)}
@@ -187,10 +193,10 @@ export const PoliciesView = (props: WhitelistProps) => {
             okText={t('g.confirm')}
             cancelText={t('g.cancel')}
             okType='danger' >
-            <Button type="primary" icon={<PlusOutlined />} aria-label={t('label.policies.add')}
+            <Button className="shrink-0" type="primary" icon={<PlusOutlined />} aria-label={t('label.policies.add')}
               disabled={!addValue.trim()} onClick={!confirmContent ? addItemHelper : undefined} />
           </Popconfirm>
-        </Space.Compact>
+        </div>
       </div>
     </div>
   </section>

@@ -1,5 +1,5 @@
 import { debounce } from "@/utils/timer";
-import { AutoComplete, AutoCompleteProps, Button, Divider, Space, Switch, Tag } from "antd";
+import { AutoComplete, AutoCompleteProps, Button, Divider, Switch, Tag } from "antd";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckOutlined,
@@ -123,7 +123,7 @@ const FontInput = () => {
   }, 300), [supportedFonts])
 
   return <div className="w-full">
-    <Space.Compact className="w-full">
+    <div className="w-full flex gap-2">
       <AutoComplete
         placeholder={t('label.font.search')}
         value={value}
@@ -149,9 +149,10 @@ const FontInput = () => {
         }}
       />
       <Button
+        className="shrink-0"
         icon={<PlusOutlined />}
         onClick={() => onValidAdd()}
       />
-    </Space.Compact>
+    </div>
   </div>
 }

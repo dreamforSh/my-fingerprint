@@ -85,6 +85,27 @@ export default {
           '0%, 40%': { backgroundColor: 'var(--ant-color-primary-bg)' },
           '100%': { backgroundColor: 'transparent' },
         },
+        /* 内容切换：淡入并轻微上移 */
+        fadeInUp: {
+          '0%': { opacity: 0, transform: 'translateY(4px)' },
+          '100%': { opacity: 1, transform: 'none' },
+        },
+        /* 图标替换：缩放并回正 */
+        iconIn: {
+          '0%': { opacity: 0, transform: 'scale(0.6) rotate(-25deg)' },
+          '100%': { opacity: 1, transform: 'none' },
+        },
+        /* 列表项删除：淡出、左移并收起高度（单行，代价很小） */
+        rowOut: {
+          '0%': { opacity: 1, transform: 'none', height: 'var(--row-h, 2rem)' },
+          '60%': { opacity: 0, transform: 'translateX(-12px)', height: 'var(--row-h, 2rem)' },
+          '100%': { opacity: 0, transform: 'translateX(-12px)', height: '0px', paddingTop: '0px', paddingBottom: '0px' },
+        },
+        /* 开关打开时的扩散光环 */
+        ring: {
+          '0%': { opacity: 0.55, transform: 'scale(1)' },
+          '100%': { opacity: 0, transform: 'scale(1.7)' },
+        },
         /* 数字变化时轻微弹跳 */
         pop: {
           '0%': { transform: 'scale(1)' },
@@ -98,6 +119,10 @@ export default {
         'pane-in': 'paneIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both',
         'row-in': 'rowIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both, flash 1.2s ease-out',
         pop: 'pop 0.24s cubic-bezier(0.16, 1, 0.3, 1)',
+        'fade-in-up': 'fadeInUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both',
+        'icon-in': 'iconIn 0.32s cubic-bezier(0.34, 1.56, 0.64, 1) both',
+        'row-out': 'rowOut 0.24s cubic-bezier(0.4, 0, 1, 1) forwards',
+        ring: 'ring 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards',
       },
     },
   },

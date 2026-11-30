@@ -89,6 +89,8 @@ export const FConfig = () => {
     className: cn(
       'mb-2 last:mb-0 !border-0 bg-[--ant-color-bg-container] !rounded-lg overflow-hidden',
       '[&>.ant-collapse-header]:!items-center [&>.ant-collapse-header]:!py-2.5 [&>.ant-collapse-header]:font-bold',
+      '[&>.ant-collapse-header]:transition-colors [&>.ant-collapse-header]:duration-200 [&>.ant-collapse-header:hover]:bg-[--ant-color-fill-quaternary]',
+      '[&_.ant-collapse-expand-icon_.anticon]:transition-transform [&_.ant-collapse-expand-icon_.anticon]:duration-300 [&_.ant-collapse-expand-icon_.anticon]:ease-out-expo',
       '[&_.ant-collapse-content-box]:!px-3 [&_.ant-collapse-content-box]:!pt-0',
     ),
   }))

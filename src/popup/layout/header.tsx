@@ -8,6 +8,7 @@ import { compareVersions } from "@/utils/base"
 import { sendToBackground } from "@/utils/message"
 import { cn } from "@/utils/style"
 import { useStorageStore } from "../stores/storage"
+import { useChangeCount } from "@/utils/hooks/change"
 
 const REPO_URL = 'https://github.com/dreamforSh/my-fingerprint'
 
@@ -32,6 +33,9 @@ export const PopupHeader = () => {
   }, [])
 
   const hasNewVersion = !!latest && compareVersions(manifest.version, latest) === -1
+
+  /* 开启时按钮向外扩散一圈光环（首次渲染与关闭时不播放） */
+  const enableChanges = useChangeCount(isEnabled)
 
   const switchEnable = () => {
     if (!config) return;
@@ -77,15 +81,23 @@ export const PopupHeader = () => {
         />
       </Tooltip>
       <Tooltip title={isEnabled ? t('power.on') : t('power.off')} placement="bottomRight">
-        <Button
-          shape="circle"
-          type={isEnabled ? 'primary' : 'default'}
-          icon={<PoweroffOutlined />}
-          aria-label={isEnabled ? t('power.on') : t('power.off')}
-          aria-pressed={isEnabled}
-          disabled={!config}
-          onClick={switchEnable}
-        />
+        <span className="relative inline-flex">
+          {isEnabled && enableChanges > 0 && <span
+            key={enableChanges}
+            className="absolute inset-0 rounded-full bg-[--ant-color-primary] animate-ring pointer-events-none"
+            aria-hidden
+          />}
+          <Button
+            className="relative"
+            shape="circle"
+            type={isEnabled ? 'primary' : 'default'}
+            icon={<PoweroffOutlined />}
+            aria-label={isEnabled ? t('power.on') : t('power.off')}
+            aria-pressed={isEnabled}
+            disabled={!config}
+            onClick={switchEnable}
+          />
+        </span>
       </Tooltip>
     </div>
   </header>

@@ -90,7 +90,7 @@ export const SiteCard = ({ tab }: { tab?: chrome.tabs.Tab }) => {
 
   return <section className="px-3 py-[8px] flex items-center gap-3 rounded-lg bg-[--ant-color-bg-container]">
     <span className={cn('size-[36px] shrink-0 rounded-lg flex-center text-[18px] transition-colors duration-300', toneStyles[tone].icon)}>
-      {tone === 'success' ? <SafetyCertificateOutlined key="safe" className="animate-fade-in" /> : <GlobalOutlined key="global" className="animate-fade-in" />}
+      {tone === 'success' ? <SafetyCertificateOutlined key="safe" className="animate-icon-in" /> : <GlobalOutlined key="global" className="animate-icon-in" />}
     </span>
 
     <div className="min-w-0 grow">

@@ -42,8 +42,15 @@ const applyThemeClass = (name: string) => {
   el.classList.toggle('dark', name === 'dark')
 }
 
+/*
+ * 圆角分级：与自定义卡片（Tailwind rounded-lg，根字号 20px 时为 10px）保持一致
+ * 卡片 / 弹出层 10px，按钮输入框 8px，小控件 6px，标签 4px
+ */
 const baseToken = {
-  borderRadius: 6,
+  borderRadius: 8,
+  borderRadiusLG: 10,
+  borderRadiusSM: 6,
+  borderRadiusXS: 4,
   wireframe: false,
 }
 

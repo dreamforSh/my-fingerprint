@@ -238,7 +238,7 @@ const PresetPanel = ({ }: {
 
         <Divider className="h-full mx-2 my-0" type="vertical" />
 
-        <div className="grow rounded overflow-y-auto no-scrollbar pl-1">
+        <div key={selectedKey ?? 'none'} className="grow rounded-lg overflow-y-auto no-scrollbar pl-1 animate-fade-in-up">
           {selectedCustomProfile ? (
             <CustomProfileInfoView
               profile={selectedCustomProfile}
@@ -297,7 +297,7 @@ const PresetItemView = ({ title, onSelect, isSelected }: {
   return <button
     type="button"
     className={cn(
-      "w-full px-2 py-1 block text-left text-[13px] leading-[20px] truncate rounded border-0 bg-transparent text-inherit cursor-pointer transition-colors duration-200",
+      "w-full px-2 py-1 block text-left text-[13px] leading-[20px] truncate rounded-md border-0 bg-transparent text-inherit cursor-pointer transition-colors duration-200",
       "hover:bg-[--ant-color-fill-tertiary] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[--ant-color-primary]",
       isSelected && "bg-[--ant-color-primary-bg] hover:bg-[--ant-color-primary-bg-hover] font-medium text-[--ant-color-primary]",
     )}

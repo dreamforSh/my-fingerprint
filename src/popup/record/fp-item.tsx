@@ -1,5 +1,7 @@
 import { Tag } from "antd"
 import { memo, useMemo } from "react"
+import { useChangeCount } from "@/utils/hooks/change"
+import { cn } from "@/utils/style"
 import { useTranslation } from "react-i18next"
 
 const RootKeys = ['weak', 'strong', 'other']
@@ -44,11 +46,15 @@ export const FpNoticeItem = memo(({ title, count, isRoot }: FpNoticeItemProps) =
     return i18n.exists(key) ? t(key) : undefined
   }, [isRoot, title, i18n.language])
 
+  /* 计数增加时弹跳一下，提示页面仍在读取该指纹；首次渲染不播放 */
+  const changes = useChangeCount(count)
+
   return isRoot ?
     <div className="py-[2px] flex justify-between items-center font-bold">
       <div>{label ?? title}</div>
       <Tag
-        className="mr-0 text-[14px]"
+        key={changes}
+        className={cn("mr-0 text-[14px] tabular-nums", changes > 0 && "animate-pop")}
         color={KeyColors[title]}>
         x {count}
       </Tag>
@@ -59,6 +65,6 @@ export const FpNoticeItem = memo(({ title, count, isRoot }: FpNoticeItemProps) =
         <span className="truncate">{label ?? title}</span>
         {label && <span className="shrink-0 font-mono font-normal text-[12px] text-[--ant-color-text-secondary]">{title}</span>}
       </div>
-      <div className="shrink-0 mr-2">x {count}</div>
+      <div key={changes} className={cn("shrink-0 mr-2 tabular-nums", changes > 0 && "animate-pop")}>x {count}</div>
     </div>
 })

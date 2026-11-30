@@ -19,7 +19,6 @@ import Loading from "@/components/feedback/loading";
 import { preloadMarkdown } from "@/components/data/markdown";
 
 import { logManager } from '@/utils/log';
-import { cn } from "@/utils/style";
 
 const TAB_KEYS = ['record', 'config', 'policies', 'ip', 'more'] as const
 type TabKey = typeof TAB_KEYS[number]
@@ -168,11 +167,7 @@ function Application() {
       <SiteCard tab={tab} />
 
       <Tabs
-        className={cn(
-          "h-[450px] [&>.ant-tabs-nav]:mb-2",
-          "[&>.ant-tabs-nav_.ant-tabs-nav-list]:w-full [&>.ant-tabs-nav_.ant-tabs-tab]:flex-1 [&>.ant-tabs-nav_.ant-tabs-tab]:justify-center",
-          "[&>.ant-tabs-nav_.ant-tabs-tab-icon]:!me-1",
-        )}
+        className="pill-tabs h-[450px]"
         style={{ '--pane-shift': `${direction * 10}px`, '--pane-rise': direction ? '0px' : '4px' } as CSSProperties}
         size='small'
         tabBarGutter={0}

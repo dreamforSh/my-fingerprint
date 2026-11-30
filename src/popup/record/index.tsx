@@ -76,14 +76,12 @@ export const NoticePanel = ({ tab, active = true }: NoticePanelProps) => {
     }
   }, [tab?.id, active])
 
-  return <div className='relative h-full flex flex-col'>
-    <div className="absolute right-1 z-10">
-      <TipIcon.Question placement='bottomRight' content={<Md>{t('desc.record', { joinArrays: '\n\n' })}</Md>} />
-    </div>
+  /* 四角圆角的卡片：顶部为胶囊式二级标签栏，帮助图标位于标签栏右侧 */
+  return <div className='h-full flex flex-col rounded-lg overflow-hidden bg-[--ant-color-bg-container]'>
     <Tabs
-      className="h-full [&_.ant-tabs-tab]:!py-0.5 [&_.ant-tabs-nav]:mb-0"
-      type="card"
+      className="pill-tabs pill-tabs-sm h-full [&>.ant-tabs-nav]:!m-2 [&>.ant-tabs-nav]:!mb-1"
       size='small'
+      tabBarExtraContent={<TipIcon.Question placement='bottomRight' content={<Md>{t('desc.record', { joinArrays: '\n\n' })}</Md>} />}
       items={[
         {
           key: '1',
@@ -97,7 +95,7 @@ export const NoticePanel = ({ tab, active = true }: NoticePanelProps) => {
         }
       ].map((v) => ({
         ...v,
-        className: 'overflow-hidden rounded-b-lg bg-[--ant-color-bg-container]'
+        className: 'overflow-hidden'
       }))}
     />
   </div>
